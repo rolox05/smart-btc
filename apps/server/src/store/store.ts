@@ -50,6 +50,10 @@ export interface Store {
   /** Drops rows older than the given times (liquidations and notifications in ms, readings in seconds). Returns rows removed. */
   prune(before: { liquidationsMs: number; notificationsMs: number; readingsSec: number }): Promise<number>;
 
+  /** Forecast track record: one row per call (JSON), kept forever. */
+  saveTrackCall(id: string, openedAt: number, status: string, json: string): Promise<void>;
+  getTrackCalls(): Promise<string[]>;
+
   getSyncStates(): Promise<SyncState[]>;
   setSyncState(state: SyncState): Promise<void>;
   close(): Promise<void>;

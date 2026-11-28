@@ -401,6 +401,31 @@ export function registerRoutes(
     );
   });
 
-  // What other parts of the server (the alert engine) may compute through the same caches.
-  return { today: todayFor };
+  /** The live price: the pushed ticker, else a fresh one from the exchanges; null when neither answers. */
+  const livePrice = async (): Promise<number | null> => {
+    const pushed = live.prices.latest();
+    if (pushed) return pushed.price;
+    return loadTicker().then((x) => x.price).catch(() => null);
+  };
+  /** The price at a past moment (ms): the close of the 15-minute candle that contains it (1-hour if 15m is off). */
+  const priceAt = async (ms: number): Promise<number | null> => {
+    for (const tf of ['15m', '1h'] as const) {
+      const ds = await dataset(tf).catch(() => null);
+      if (!ds) continue;
+      const sec = ms / 1000;
+      let lo = 0;
+      let hi = ds.n - 1;
+      if (ds.n === 0 || sec < ds.t[0] || sec >= ds.t[hi] + ds.barSec) continue;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (ds.t[mid] <= sec) lo = mid;
+        else hi = mid - 1;
+      }
+      return ds.c[lo];
+    }
+    return null;
+  };
+
+  // What other parts of the server (the alert engine, the track record) may compute through the same caches.
+  return { today: todayFor, price: livePrice, priceAt };
 }

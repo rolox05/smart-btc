@@ -1218,3 +1218,157 @@ export interface CycleRepeat {
   average: { values: (number | null)[]; low: (number | null)[]; high: (number | null)[]; end: CyclePoint | null; high_: CyclePoint | null; low_: CyclePoint | null } | null;
   notes: string[];
 }
+
+// ───────────────────────── forecast track record (paper trading) ─────────────────────────
+
+/** Horizons (days) the track record follows; each check opens one call per horizon. */
+export const TRACK_HORIZONS = [7, 14, 30] as const;
+export type TrackHorizon = (typeof TRACK_HORIZONS)[number];
+
+/** The reading a call was opened (or closed) on: the Today consensus, kept as numbers so it can be re-read in any language. */
+export interface ForecastStamp {
+  /** Unix seconds of the closed bar the reading is built on. */
+  asOf: number;
+  /** Unix ms when the reading was taken. */
+  takenAt: number;
+  horizon: number;
+  price: number;
+  direction: 'up' | 'down' | 'neutral';
+  strength: 'slight' | 'clear' | null;
+  /** Consensus probability of a higher price at the horizon, and the same in the plain history. */
+  pUp: number;
+  basePUp: number;
+  edge: EdgeState;
+  confidence: 'low' | 'moderate' | 'good' | null;
+  agreement: 'bullish' | 'bearish' | 'mixed';
+  skill: number | null;
+  /** Predicted move to the horizon in %: median and the 80% range. */
+  medianPct: number;
+  q10Pct: number;
+  q90Pct: number;
+  pRally: number;
+  pDecline: number;
+  thresholdPct: number;
+}
+
+/** One simulated position opened on a call, on the side the consensus favours. side 'none' = exactly even (or no balance to trade). */
+export interface TrackPosition {
+  /** Futures: long / short. Spot: long = buy, short = sell. */
+  side: 'long' | 'short' | 'none';
+  /** Fill prices after slippage (entry worse than the mid, exit worse again). */
+  entryFill: number | null;
+  exitFill: number | null;
+  /** Size: futures notional in USD; spot the USD spent (buy) or the BTC sold (sell), with its USD value. */
+  notionalUsd: number;
+  btc: number;
+  pnlUsd: number | null;
+  pnlPct: number | null;
+  win: boolean | null;
+}
+
+export interface TrackCall {
+  id: string;
+  /** Which of the day's three random checks opened it (0-2). */
+  slot: number;
+  horizonDays: number;
+  /** Unix ms. */
+  openedAt: number;
+  closesAt: number;
+  closedAt: number | null;
+  status: 'open' | 'closed';
+  /** Slippage applied to every fill, in %, as it was when the call was opened. */
+  slippagePct: number;
+  entryMid: number;
+  exitMid: number | null;
+  /** 'live' = the ticker at the close; 'candle' = the server was off at the close, so the 15-minute candle of that moment. */
+  exitSource: 'live' | 'candle' | null;
+  forecastAtOpen: ForecastStamp;
+  /** The reading for the same horizon at the moment the call closed (what the model said then, for comparison). */
+  forecastAtClose: ForecastStamp | null;
+  /** Scored once closed. */
+  outcome: {
+    /** Mid to mid, in %. */
+    movePct: number;
+    /** The favoured direction (P(up) above or below 50%) was right; null when exactly even. */
+    directionRight: boolean | null;
+    /** The move landed inside the predicted 80% range. */
+    inRange80: boolean;
+    /** Move minus predicted median, in percentage points. */
+    medianErrorPct: number;
+    /** Brier score of pUp, and of the base rate on the same call. */
+    brier: number;
+    baseBrier: number;
+  } | null;
+  futures: TrackPosition;
+  spot: TrackPosition;
+}
+
+export interface TrackAccuracy {
+  horizonDays: number | null;
+  /** Calls closed, and those with a lean (up or down). */
+  closed: number;
+  called: number;
+  open: number;
+  /** Share of leaning calls whose direction was right, and what "always up" would have scored on the same calls. */
+  hitRate: number | null;
+  alwaysUpHitRate: number | null;
+  /** 1 - Brier / base-rate Brier over closed calls: positive = better than the plain history. */
+  brierSkill: number | null;
+  /** Share of closed calls whose move landed in the predicted 80% range. */
+  coverage80: number | null;
+  /** Mean absolute miss of the median, in percentage points. */
+  medianMaePct: number | null;
+  /** Hit rate split by how the Today card labelled the reading: near even (neutral), a slight lean or a clear one. */
+  byStrength: { strength: 'neutral' | 'slight' | 'clear'; called: number; hitRate: number | null }[];
+}
+
+export interface TrackTradeStats {
+  horizonDays: number | null;
+  trades: number;
+  open: number;
+  wins: number;
+  winRate: number | null;
+  /** Of the trades whose direction was called right, the share that still won after slippage. */
+  winRateWhenRight: number | null;
+  pnlUsd: number;
+  avgPnlPct: number | null;
+  /** Gross wins / gross losses. */
+  profitFactor: number | null;
+  bestPct: number | null;
+  worstPct: number | null;
+}
+
+export interface TrackSpotWallet {
+  startedAt: number | null;
+  startUsd: number;
+  startBtc: number;
+  cashUsd: number;
+  btc: number;
+  valueUsd: number;
+  /** The starting wallet left untouched, and the same money all in BTC from the start. */
+  holdValueUsd: number;
+  allBtcValueUsd: number;
+}
+
+export interface TrackReport {
+  at: number;
+  price: number | null;
+  slippagePct: number;
+  /** Futures notional per position (USD) and the spot share of a balance used per trade. */
+  futuresNotionalUsd: number;
+  spotTradeShare: number;
+  horizons: number[];
+  /** The forecast settings every call uses. */
+  timeframe: Timeframe;
+  features: string[];
+  /** Today's three check times (ms) and whether each ran. */
+  slots: { at: number; state: 'pending' | 'done' | 'missed' }[];
+  accuracy: TrackAccuracy[];
+  futures: TrackTradeStats[];
+  spot: TrackTradeStats[];
+  wallet: TrackSpotWallet;
+  /** Running results after each closed call, oldest first. */
+  equity: { t: number; futuresPnlUsd: number; spotValueUsd: number; holdValueUsd: number }[];
+  /** Newest first. */
+  calls: TrackCall[];
+}

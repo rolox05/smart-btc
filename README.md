@@ -66,6 +66,7 @@ Environment variables: `API_PORT` (4747), `API_HOST` (127.0.0.1), `DATA_DIR` (`.
   history start year, base-rate blend, recency weighting, scenario threshold, volatility rescaling.
   Any change re-runs the forecast and its backtest.
 - **Tabs.** Forecast · Odds (touch probabilities and return distribution) · Trade ·
+  Long/short track · Spot track (the forecast's live track record, below) ·
   Backtest · Ranking (backtests every metric alone and against your current set of inputs) ·
   Liquidity · Guide (what each metric means, correlations between metrics, method). Data source
   status opens from the header.
@@ -121,6 +122,32 @@ moment the server first runs (Liquidity tab); neither exchange offers an archive
 The exchange connections live on the server, so they keep collecting with no browser open. The browser
 listens to a single Server-Sent Events stream (`GET /api/stream`) for the price (Binance spot ticker,
 about once per second) and each liquidation, and only falls back to polling if that stream goes quiet.
+
+## Forecast track record (Long/short track and Spot track tabs)
+
+The walk-forward backtest replays history; the track record measures the forecast live, from the day
+the server first runs. The server (`apps/server/src/track/tracker.ts`) does it with no browser open:
+
+- **When.** Three random times every UTC day, at least 90 minutes apart (a day first seen after it
+  began draws its times from what is left of it). A check the server misses by more than 30 minutes
+  (it was off) is skipped, so calls only open at the random times.
+- **What is recorded.** At each check, the Today reading on daily bars with the default inputs is
+  taken for 7, 14 and 30 days ahead, and one call per horizon is stored: the price, P(up) and its
+  base rate, the median and 80% range, the edge, confidence and lean. At the horizon the call is
+  closed at the live price (or at the 15-minute candle of that moment if the server was off) and
+  the reading for the same horizon at that moment is stored next to it.
+- **How it trades.** Each call takes the side the consensus favours: long / buy when P(up) is above
+  50%, short / sell when below, also when the Today card calls it neutral (calls are scored by lean
+  as well, so near-even calls can be told apart). Every fill pays 2% slippage, buys above the price
+  and sells below, so a position needs a move of about 4.1% to win. Long/short: $1,000 per position,
+  no leverage. Spot: a virtual wallet that starts with $10,000, half cash and half BTC; a buy spends
+  10% of the cash, a sell sells 10% of the BTC, and each is reversed at the horizon. The wallet is
+  compared with the same start left untouched and with all of it in BTC.
+- **Scores.** Prediction: direction right (against "always up" on the same calls), Brier skill of
+  P(up) against the base rate, share of moves inside the 80% range, median miss. Trades: win rate,
+  win rate on the calls whose direction was right (what slippage costs), P&L, profit factor.
+
+Calls are stored in the `track_calls` table of the local database and are never pruned.
 
 ## Today summary, key levels and notifications
 

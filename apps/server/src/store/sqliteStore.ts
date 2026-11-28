@@ -31,6 +31,10 @@ CREATE TABLE IF NOT EXISTS readings (
   series TEXT NOT NULL, as_of INTEGER NOT NULL, json TEXT NOT NULL,
   PRIMARY KEY (series, as_of)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS track_calls (
+  id TEXT PRIMARY KEY, opened_at INTEGER NOT NULL, status TEXT NOT NULL, json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS track_calls_opened ON track_calls (opened_at);
 CREATE TABLE IF NOT EXISTS sync_state (
   provider TEXT PRIMARY KEY, last_ok INTEGER, last_attempt INTEGER,
   status TEXT NOT NULL, message TEXT NOT NULL, rows INTEGER NOT NULL
@@ -72,6 +76,10 @@ export function openSqliteStore(dataDir: string): Store {
   const delLiq = db.prepare('DELETE FROM liquidations WHERE t < ?');
   const delNotes = db.prepare('DELETE FROM notification_log WHERE at < ?');
   const delReadings = db.prepare('DELETE FROM readings WHERE as_of < ?');
+  const upTrack = db.prepare(
+    'INSERT INTO track_calls (id, opened_at, status, json) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET status = excluded.status, json = excluded.json',
+  );
+  const selTrack = db.prepare('SELECT json FROM track_calls ORDER BY opened_at');
   const selSync = db.prepare('SELECT provider, last_ok, last_attempt, status, message, rows, failures FROM sync_state');
   const upSync = db.prepare(
     `INSERT INTO sync_state (provider, last_ok, last_attempt, status, message, rows, failures) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -158,6 +166,12 @@ export function openSqliteStore(dataDir: string): Store {
     async prune(before) {
       const removed = [delLiq.run(before.liquidationsMs), delNotes.run(before.notificationsMs), delReadings.run(before.readingsSec)];
       return removed.reduce((a, r) => a + Number(r.changes), 0);
+    },
+    async saveTrackCall(id, openedAt, status, json) {
+      upTrack.run(id, openedAt, status, json);
+    },
+    async getTrackCalls() {
+      return (selTrack.all() as { json: string }[]).map((r) => r.json);
     },
     async getSyncStates() {
       return (selSync.all() as unknown as Record<string, unknown>[]).map((r) => ({

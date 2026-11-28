@@ -89,6 +89,10 @@ export const useModels = (settings: ForecastSettings, enabled: boolean, dataVers
 export const useEvents = (enabled: boolean) =>
   useQuery({ queryKey: ['events'], queryFn: api.events, enabled, staleTime: 15 * 60_000, refetchInterval: 15 * 60_000, retry, retryDelay });
 
+/** The forecast track record: calls open and close on the server, so a slow poll keeps the tab current. */
+export const useTrack = (enabled: boolean) =>
+  useQuery({ queryKey: ['track'], queryFn: api.track, enabled, refetchInterval: 60_000, retry, retryDelay });
+
 /** `pushed`: the live stream refreshes this on every print; the slow poll only rolls the time windows forward. */
 export const useLiveLiquidations = (enabled: boolean, pushed: boolean) =>
   useQuery({ queryKey: ['liquidations'], queryFn: api.liquidations, enabled, refetchInterval: pushed ? 60_000 : 15_000, retry, retryDelay });

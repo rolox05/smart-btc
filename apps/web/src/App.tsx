@@ -21,6 +21,7 @@ import {
   useEvents,
   useLiquidity,
   useLiveLiquidations,
+  useTrack,
   useModels,
   useOverview,
   useRelations,
@@ -42,6 +43,7 @@ const GuidePanel = lazy(() => import('./components/GuidePanel').then((m) => ({ d
 const CycleRepeatView = lazy(() => import('./components/CycleRepeat').then((m) => ({ default: m.CycleRepeatView })));
 const LiquidationHeatmapView = lazy(() => import('./components/LiquidationHeatmap').then((m) => ({ default: m.LiquidationHeatmapView })));
 const LiquidityPanel = lazy(() => import('./components/LiquidityPanel').then((m) => ({ default: m.LiquidityPanel })));
+const TrackPanel = lazy(() => import('./components/TrackPanel').then((m) => ({ default: m.TrackPanel })));
 const LiveLiquidations = lazy(() => import('./components/LiveLiquidations').then((m) => ({ default: m.LiveLiquidations })));
 const ModelsPanel = lazy(() => import('./components/ModelsPanel').then((m) => ({ default: m.ModelsPanel })));
 const OddsPanel = lazy(() => import('./components/OddsPanel').then((m) => ({ default: m.OddsPanel })));
@@ -73,6 +75,8 @@ const TABS: { id: TabId; label: string }[] = [
   { id: 'forecast', label: 'Forecast' },
   { id: 'trade', label: 'Trade' },
   { id: 'evidence', label: 'Evidence' },
+  { id: 'futures', label: 'Long/short track' },
+  { id: 'spot', label: 'Spot track' },
   { id: 'events', label: 'Events' },
   { id: 'liquidity', label: 'Liquidity' },
   { id: 'guide', label: 'Guide' },
@@ -143,6 +147,7 @@ function Workspace({ state, patch }: Pick<ReturnType<typeof useAppState>, 'state
   const models = useModels(settings, state.tab === 'evidence' && state.evidenceView === 'models', barVersion);
   const today = useToday(settings, barVersion);
   const events = useEvents(state.tab === 'events');
+  const track = useTrack(state.tab === 'futures' || state.tab === 'spot');
   const liveLiquidations = useLiveLiquidations(state.tab === 'liquidity', live.pushed);
 
   // Chart annotations (e.g. RSI divergences) that are switched on and known to the server.
@@ -544,6 +549,7 @@ function Workspace({ state, patch }: Pick<ReturnType<typeof useAppState>, 'state
               {(e) => <EventsPanel report={e} />}
             </Async>
           )}
+          {(state.tab === 'futures' || state.tab === 'spot') && <TrackPanel kind={state.tab} query={track} />}
           {state.tab === 'liquidity' && liveLiquidations.data && <LiveLiquidations feed={liveLiquidations.data} />}
           {state.tab === 'liquidity' && (
             <Async query={liquidity} loadingLabel={t('Reading order books and estimating liquidation levels…')}>

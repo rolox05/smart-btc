@@ -17,6 +17,10 @@ import { isLocalOrigin, registerSettingsRoutes } from './settingsRoutes.js';
 import { HealthService } from './sources/health.js';
 import { SourcePrefs, visibleStore } from './sources/prefs.js';
 import { SyncService } from './sync.js';
+import { ForecastTracker } from './track/tracker.js';
+import { metricsFor } from './analytics/metrics.js';
+import { DEFAULT_FORECAST_SETTINGS } from '@smart-btc/shared';
+import { makeT } from './i18n/index.js';
 
 const app = Fastify({ logger: { level: 'warn' } });
 // Only pages served from this computer (or an origin named in ALLOWED_ORIGINS) may read the API from a browser.
@@ -48,6 +52,19 @@ registerSettingsRoutes(app, { settings, notifier, store });
 const alerts = new AlertEngine({ store, notify: (m) => notifier.notify(m), today: compute.today, log: (msg) => console.log(`[alert] ${msg}`) });
 registerAlertRoutes(app, alerts, settingsSchema);
 registerLiveStream(app, { liquidations, prices, alerts });
+
+// Forecast track record: the Today reading on daily bars with the default inputs, acted on three times a day.
+const trackFeatures = metricsFor('1d').filter((m) => m.forecastable && m.defaultInModel).map((m) => m.id);
+const tracker = new ForecastTracker({
+  store,
+  timeframe: '1d',
+  features: trackFeatures,
+  reading: (horizon) => compute.today({ ...DEFAULT_FORECAST_SETTINGS, timeframe: '1d', horizon, features: trackFeatures }, makeT('en')),
+  price: compute.price,
+  priceAt: compute.priceAt,
+  log: (msg) => console.log(`[track] ${msg}`),
+});
+app.get('/api/track', async () => tracker.report());
 // The feeds push into the engine; a failed check must never take a feed down with it.
 const guarded = (what: string, run: Promise<void>) => void run.catch((err: Error) => console.log(`[alert] ${what} check failed: ${err.message}`));
 prices.onTicker((ticker) => guarded('price', alerts.onPrice(ticker.price)));
@@ -73,10 +90,12 @@ if (config.syncEnabled) {
   prices.start();
   void alerts.list();
   readingTimer = setInterval(() => guarded('reading', alerts.checkReadings()), READING_CHECK_MS);
+  tracker.start();
 } else console.log('[server] SYNC=off – serving local data only');
 
 const shutdown = async () => {
   if (readingTimer) clearInterval(readingTimer);
+  tracker.stop();
   sync.stop();
   await liquidations.stop();
   prices.stop();

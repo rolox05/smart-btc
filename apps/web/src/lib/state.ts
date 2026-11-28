@@ -1,7 +1,7 @@
 import { DEFAULT_FORECAST_SETTINGS, pickLang, type CycleBack, type CycleSpan, type ForecastSettings, type HeatmapWindow, type Lang, type MetricDef } from '@smart-btc/shared';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
-export type TabId = 'forecast' | 'trade' | 'evidence' | 'events' | 'liquidity' | 'guide' | 'settings';
+export type TabId = 'forecast' | 'trade' | 'evidence' | 'futures' | 'spot' | 'events' | 'liquidity' | 'guide' | 'settings';
 export type ForecastView = 'outlook' | 'odds';
 export type EvidenceView = 'models' | 'backtest' | 'ranking';
 
