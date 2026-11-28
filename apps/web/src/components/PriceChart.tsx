@@ -148,6 +148,12 @@ export function PriceChart({ candles, ticker, keyLevels, trade, horizonLabel, pa
   const [tip, setTip] = useState<(Tip & { x: number; y: number }) | null>(null);
   // What each drawn object means, looked up when the chart reports the object under the cursor.
   const tips = useRef({ series: new Map<unknown, Tip>(), objects: new Map<string, Tip>() });
+  /**
+   * Names of the horizontal levels. The library would print them inside the plot at its right edge, right
+   * over the forecast cone; they are drawn as tags on the left edge instead, and the price stays on the axis.
+   */
+  const levelTags = useRef<{ price: number; color: string; label: string }[]>([]);
+  const [tags, setTags] = useState<{ y: number; color: string; label: string }[]>([]);
   const explainRef = useRef(explain);
   explainRef.current = explain;
   // Volume values, and the tallest bar in view: the left scale is only labelled up to it, so the
@@ -544,11 +550,13 @@ export function PriceChart({ candles, ticker, keyLevels, trade, horizonLabel, pa
     if (!r) return;
     for (const pl of r.priceLines) r.candle.removePriceLine(pl);
     r.priceLines = [];
+    levelTags.current = [];
     const objects = tips.current.objects;
     for (const key of [...objects.keys()]) if (key.startsWith('level:')) objects.delete(key);
     const add = (price: number, color: string, title: string, lineStyle: LineStyle, info: Tip) => {
       const id = `level:${r.priceLines.length}`;
-      r.priceLines.push(r.candle.createPriceLine({ id, price, color, title, lineStyle, lineWidth: 1, axisLabelVisible: true }));
+      r.priceLines.push(r.candle.createPriceLine({ id, price, color, title: '', lineStyle, lineWidth: 1, axisLabelVisible: true }));
+      levelTags.current.push({ price, color, label: title });
       objects.set(id, info);
     };
     if (layers.levels) {
@@ -624,6 +632,41 @@ export function PriceChart({ candles, ticker, keyLevels, trade, horizonLabel, pa
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [forecast, liquidity, keyLevels, trade?.stopPrice, trade?.takePrice, horizonLabel, layers.levels, layers.targets, layers.swings, layers.liquidations, layers.walls, structureKey]);
 
+  // Keep the level tags on their lines through zooming, panning and rescaling: positions are re-read every
+  // frame (a handful of lookups) and the tags only re-render when one moves.
+  const mainHeight = (paneTops[1] ?? MAIN_HEIGHT) - (panes.length ? 0 : 28);
+  useEffect(() => {
+    let raf = 0;
+    let last = '';
+    const GAP = 15;
+    const frame = () => {
+      const r = refs.current;
+      if (r) {
+        const placed: { color: string; label: string; y: number }[] = [];
+        for (const l of levelTags.current) {
+          const y = r.candle.priceToCoordinate(l.price);
+          if (y != null && y > 6 && y < mainHeight - 6) placed.push({ color: l.color, label: l.label, y });
+        }
+        placed.sort((a, b) => a.y - b.y);
+        // Spread tags that would overlap, keeping each as close to its line as possible.
+        for (let i = 1; i < placed.length; i++) placed[i].y = Math.max(placed[i].y, placed[i - 1].y + GAP);
+        for (let i = placed.length - 1; i >= 0; i--) {
+          const limit = i === placed.length - 1 ? mainHeight - 8 : placed[i + 1].y - GAP;
+          placed[i].y = Math.min(placed[i].y, limit);
+        }
+        const next = placed.map((l) => ({ y: Math.round(l.y), color: l.color, label: l.label }));
+        const key = JSON.stringify(next);
+        if (key !== last) {
+          last = key;
+          setTags(next);
+        }
+      }
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(raf);
+  }, [mainHeight]);
+
   // ── legend values at the crosshair (or latest) ──
   const idxByT = useMemo(() => new Map(candles.map((c, i) => [c.t, i])), [candles]);
   const hoverIdx = hoverT != null ? idxByT.get(hoverT) : undefined;
@@ -665,6 +708,17 @@ export function PriceChart({ candles, ticker, keyLevels, trade, horizonLabel, pa
           <div className="mt-0.5 text-ink2">{tip.text}</div>
         </div>
       )}
+
+      {/* names of the horizontal levels, on the left edge so the right side stays clear for the forecast */}
+      {tags.map((g) => (
+        <div
+          key={`${g.label}:${g.color}`}
+          className="num pointer-events-none absolute left-1.5 z-[5] max-w-[45%] truncate rounded-sm border-l-2 bg-panel/85 px-1 text-[10px] leading-[13px] text-ink2"
+          style={{ top: g.y - 7, borderColor: g.color }}
+        >
+          {g.label}
+        </div>
+      ))}
 
       {/* main pane legend */}
       <div className="pointer-events-none absolute left-2 top-1.5 z-10 flex max-w-[calc(100%-90px)] flex-col gap-0.5 text-[11px]">
