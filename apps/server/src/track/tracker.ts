@@ -4,13 +4,15 @@ import type {
   TodaySummary,
   TrackAccuracy,
   TrackCall,
+  TrackCallsPage,
   TrackPosition,
+  TrackSort,
   TrackReport,
   TrackSpotWallet,
   TrackTradeStats,
   Timeframe,
 } from '@smart-btc/shared';
-import { TRACK_HORIZONS } from '@smart-btc/shared';
+import { TRACK_HORIZONS, markToMarket } from '@smart-btc/shared';
 import type { Store } from '../store/store.js';
 
 /**
@@ -260,10 +262,35 @@ export function equityCurve(calls: TrackCall[], start: { usd: number; btc: numbe
 }
 
 export interface TrackQuery {
-  /** Only calls of this horizon in the list (the summaries always cover every horizon). */
+  kind?: 'futures' | 'spot';
+  /** Only calls of this horizon. */
   horizon?: number | null;
   page?: number;
   pageSize?: number;
+  sort?: TrackSort;
+  dir?: 'asc' | 'desc';
+}
+
+/**
+ * The value a call is ranked by in a column; null sorts last whichever the direction. Open calls rank by where
+ * they stand at the current price (as the list shows them in grey).
+ */
+export function sortValue(c: TrackCall, sort: TrackSort, kind: 'futures' | 'spot', price: number | null): number | null {
+  const p = c[kind];
+  switch (sort) {
+    case 'opened':
+      return c.openedAt;
+    case 'horizon':
+      return c.horizonDays;
+    case 'pUp':
+      return c.forecastAtOpen.pUp;
+    case 'side':
+      return p.side === 'long' ? 1 : p.side === 'short' ? -1 : null;
+    case 'change':
+      return c.outcome ? c.outcome.movePct : price ? (price / c.entryMid - 1) * 100 : null;
+    case 'pnl':
+      return p.pnlUsd ?? (price ? markToMarket(p, price, c.slippagePct, kind) : null);
+  }
 }
 
 export const TRACK_PAGE_SIZE = 25;
@@ -479,7 +506,7 @@ export class ForecastTracker {
     }
   }
 
-  async report(query: TrackQuery = {}): Promise<TrackReport> {
+  async report(): Promise<TrackReport> {
     const now = this.now();
     const calls = await this.load();
     const slots = await this.todaySlots(now);
@@ -504,13 +531,6 @@ export class ForecastTracker {
       allBtcValueUsd: startRaw && start.btc > 0 ? (TRACK.spotStartUsd / (start.usd / start.btc)) * px : TRACK.spotStartUsd,
     };
 
-    const listed = calls
-      .filter((c) => query.horizon == null || c.horizonDays === query.horizon)
-      .sort((a, b) => b.openedAt - a.openedAt || a.horizonDays - b.horizonDays);
-    const pageSize = Math.max(1, query.pageSize ?? TRACK_PAGE_SIZE);
-    const pages = Math.max(1, Math.ceil(listed.length / pageSize));
-    const page = Math.min(Math.max(0, query.page ?? 0), pages - 1);
-
     const groups: (number | null)[] = [null, ...TRACK_HORIZONS];
     return {
       at: now,
@@ -527,12 +547,40 @@ export class ForecastTracker {
       spot: groups.map((h) => tradeStatsOf(calls, 'spot', h)),
       wallet,
       equity: equityCurve(calls, start),
-      calls: listed.slice(page * pageSize, (page + 1) * pageSize),
-      callsTotal: listed.length,
       nextCloseAt: calls.reduce<number | null>((m, c) => (c.status === 'open' && (m == null || c.closesAt < m) ? c.closesAt : m), null),
+    };
+  }
+
+  /** One page of calls for the list, sorted on any column (newest first by default). */
+  async page(query: TrackQuery = {}): Promise<TrackCallsPage> {
+    const kind = query.kind ?? 'futures';
+    const sort = query.sort ?? 'opened';
+    const dir = query.dir ?? 'desc';
+    const price = await this.deps.price().catch(() => null);
+    const sign = dir === 'asc' ? 1 : -1;
+    const listed = (await this.load())
+      .filter((c) => query.horizon == null || c.horizonDays === query.horizon)
+      .map((c) => ({ c, v: sortValue(c, sort, kind, price) }))
+      .sort((a, b) => {
+        if (a.v == null || b.v == null) return a.v == null ? (b.v == null ? 0 : 1) : -1;
+        // Ties fall back to newest first, then the shorter horizon.
+        return sign * (a.v - b.v) || b.c.openedAt - a.c.openedAt || a.c.horizonDays - b.c.horizonDays;
+      })
+      .map((x) => x.c);
+    const pageSize = Math.max(1, query.pageSize ?? TRACK_PAGE_SIZE);
+    const pages = Math.max(1, Math.ceil(listed.length / pageSize));
+    const page = Math.min(Math.max(0, query.page ?? 0), pages - 1);
+    return {
+      at: this.now(),
+      price,
+      kind,
+      calls: listed.slice(page * pageSize, (page + 1) * pageSize),
+      total: listed.length,
       page,
       pageSize,
-      listHorizon: query.horizon ?? null,
+      horizon: query.horizon ?? null,
+      sort,
+      dir,
     };
   }
 }

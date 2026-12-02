@@ -1,6 +1,6 @@
 import type { BacktestRequest, CycleBack, CycleSpan, ForecastSettings, HeatmapWindow, RelationWindow, Timeframe, TradeSetupRequest } from '@smart-btc/shared';
 import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
-import { ApiError, api } from '../lib/api';
+import { ApiError, api, type TrackCallsQuery } from '../lib/api';
 
 /** While the first sync is still running the API answers 503; keep polling until it is ready. */
 const retry = (count: number, err: Error) => (err instanceof ApiError && err.status === 503 ? count < 80 : count < 1);
@@ -89,13 +89,17 @@ export const useModels = (settings: ForecastSettings, enabled: boolean, dataVers
 export const useEvents = (enabled: boolean) =>
   useQuery({ queryKey: ['events'], queryFn: api.events, enabled, staleTime: 15 * 60_000, refetchInterval: 15 * 60_000, retry, retryDelay });
 
-/** The forecast track record: calls open and close on the server, so a slow poll keeps the tab current. */
-export const useTrack = (horizon: number | null, page: number) =>
+/** The forecast track record's summaries: calls open and close on the server, so a slow poll keeps the tab current. */
+export const useTrack = () => useQuery({ queryKey: ['track'], queryFn: api.track, refetchInterval: 60_000, retry, retryDelay });
+
+/** One page of recorded calls, only fetched while the list is open. */
+export const useTrackCalls = (q: TrackCallsQuery, enabled: boolean) =>
   useQuery({
-    queryKey: ['track', horizon, page],
-    queryFn: () => api.track(horizon, page),
+    queryKey: ['track-calls', q],
+    queryFn: () => api.trackCalls(q),
+    enabled,
     refetchInterval: 60_000,
-    // Keep the current page on screen while the next one loads.
+    // Keep the current page on screen while the next one (or a new sort) loads.
     placeholderData: keepPreviousData,
     retry,
     retryDelay,

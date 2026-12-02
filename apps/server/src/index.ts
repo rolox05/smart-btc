@@ -20,7 +20,7 @@ import { SyncService } from './sync.js';
 import { z } from 'zod';
 import { ForecastTracker, TRACK_PAGE_SIZE } from './track/tracker.js';
 import { metricsFor } from './analytics/metrics.js';
-import { DEFAULT_FORECAST_SETTINGS, TRACK_HORIZONS } from '@smart-btc/shared';
+import { DEFAULT_FORECAST_SETTINGS, TRACK_HORIZONS, TRACK_SORTS } from '@smart-btc/shared';
 import { makeT } from './i18n/index.js';
 
 const app = Fastify({ logger: { level: 'warn' } });
@@ -66,11 +66,15 @@ const tracker = new ForecastTracker({
   log: (msg) => console.log(`[track] ${msg}`),
 });
 const trackQuery = z.object({
+  kind: z.enum(['futures', 'spot']).default('futures'),
   horizon: z.coerce.number().int().refine((h) => (TRACK_HORIZONS as readonly number[]).includes(h)).optional(),
   page: z.coerce.number().int().min(0).max(100_000).default(0),
   pageSize: z.coerce.number().int().min(5).max(100).default(TRACK_PAGE_SIZE),
+  sort: z.enum(TRACK_SORTS).default('opened'),
+  dir: z.enum(['asc', 'desc']).default('desc'),
 });
-app.get('/api/track', async (req) => tracker.report(trackQuery.parse(req.query)));
+app.get('/api/track', async () => tracker.report());
+app.get('/api/track/calls', async (req) => tracker.page(trackQuery.parse(req.query)));
 // The feeds push into the engine; a failed check must never take a feed down with it.
 const guarded = (what: string, run: Promise<void>) => void run.catch((err: Error) => console.log(`[alert] ${what} check failed: ${err.message}`));
 prices.onTicker((ticker) => guarded('price', alerts.onPrice(ticker.price)));

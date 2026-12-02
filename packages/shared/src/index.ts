@@ -1369,13 +1369,34 @@ export interface TrackReport {
   wallet: TrackSpotWallet;
   /** Running results after each closed call, oldest first (thinned evenly beyond a few hundred points). */
   equity: { t: number; futuresPnlUsd: number; spotValueUsd: number; holdValueUsd: number }[];
-  /** One page of calls, newest first, of the horizon in listHorizon (null = every horizon). */
-  calls: TrackCall[];
-  callsTotal: number;
   /** Unix ms when the next open call closes; null when none is open. */
   nextCloseAt: number | null;
-  /** Zero-based page shown, and calls per page. */
+}
+
+/** Columns the list of calls can be sorted by. change / pnl rank open calls by where they stand at the current price. */
+export const TRACK_SORTS = ['opened', 'horizon', 'pUp', 'side', 'change', 'pnl'] as const;
+export type TrackSort = (typeof TRACK_SORTS)[number];
+
+/** One page of the recorded calls, fetched on demand. */
+export interface TrackCallsPage {
+  at: number;
+  price: number | null;
+  kind: 'futures' | 'spot';
+  calls: TrackCall[];
+  total: number;
+  /** Zero-based page shown (clamped to the last one), and calls per page. */
   page: number;
   pageSize: number;
-  listHorizon: number | null;
+  horizon: number | null;
+  sort: TrackSort;
+  dir: 'asc' | 'desc';
+}
+
+/** Result of an open position if it were closed at `price` now, after the exit slippage; null when nothing was traded. */
+export function markToMarket(p: TrackPosition, price: number, slippagePct: number, kind: 'futures' | 'spot'): number | null {
+  if (p.entryFill == null || p.side === 'none') return null;
+  const exit = price * (1 + ((p.side === 'short' ? 1 : -1) * slippagePct) / 100);
+  if (p.side === 'long') return p.btc * exit - p.notionalUsd;
+  if (kind === 'futures') return p.notionalUsd * (1 - exit / p.entryFill);
+  return (p.notionalUsd / exit - p.btc) * price;
 }

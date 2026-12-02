@@ -1,13 +1,13 @@
-import type { ForecastStamp, TrackCall, TrackPosition } from '@smart-btc/shared';
+import { markToMarket, type ForecastStamp, type TrackCall, type TrackPosition, type TrackSort } from '@smart-btc/shared';
 import clsx from 'clsx';
-import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
-import { Fragment, useState } from 'react';
-import { useTrack } from '../hooks/useData';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, List, X } from 'lucide-react';
+import { Fragment, useState, type ReactNode } from 'react';
+import { useTrack, useTrackCalls } from '../hooks/useData';
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { fmtCompactUsd, fmtPct, fmtProb, fmtUsd } from '../lib/format';
 import { LOCALE, useT } from '../lib/i18n';
 import { UI } from '../lib/palette';
-import { Async, Badge, Card, ChartTip, Legend, Note, Segmented, Stat, Td, Th } from './ui';
+import { Async, Badge, Card, ChartTip, Legend, Note, Segmented, Stat, Td } from './ui';
 
 type Kind = 'futures' | 'spot';
 
@@ -23,15 +23,10 @@ interface Props {
 export function TrackPanel({ kind }: Props) {
   const { t, lang } = useT();
   const [horizon, setHorizon] = useState<number | 'all'>('all');
-  const [page, setPage] = useState(0);
-  const [openId, setOpenId] = useState<string | null>(null);
-  // The server sends one page of calls at a time; the summaries above the list always cover every call.
-  const query = useTrack(horizon === 'all' ? null : horizon, page);
-  const locale = LOCALE[lang];
-  const when = (ms: number, withTime = true) =>
-    new Date(ms).toLocaleString(locale, { day: 'numeric', month: 'short', ...(withTime ? { hour: '2-digit', minute: '2-digit' } : {}) });
-  const day = (ms: number) => new Date(ms).toLocaleDateString(locale, { day: 'numeric', month: 'short' });
-  const clock = (ms: number) => new Date(ms).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+  // The list of calls is only fetched once asked for; the page shows the summaries built from every call.
+  const [showAll, setShowAll] = useState(false);
+  const query = useTrack();
+  const { when, clock } = useDates(lang);
 
   return (
     <Async query={query} loadingLabel={t('Loading the track record…')}>
@@ -39,8 +34,6 @@ export function TrackPanel({ kind }: Props) {
         const h = horizon === 'all' ? null : horizon;
         const acc = r.accuracy.find((a) => a.horizonDays === h)!;
         const stats = r[kind].find((s) => s.horizonDays === h)!;
-        const calls = r.calls;
-        const pages = Math.max(1, Math.ceil(r.callsTotal / r.pageSize));
         const totalCalls = r.accuracy.find((a) => a.horizonDays == null)!;
         const nextOpen = r.slots.find((s) => s.state === 'pending');
         const horizonList = r.horizons.join(' / ');
@@ -73,11 +66,7 @@ export function TrackPanel({ kind }: Props) {
                 label={t('Horizon')}
                 value={horizon}
                 options={[{ value: 'all' as const, label: t('All') }, ...r.horizons.map((d) => ({ value: d, label: t('{n}d', { n: d }) }))]}
-                onChange={(v) => {
-                  setHorizon(v);
-                  setPage(0);
-                  setOpenId(null);
-                }}
+                onChange={setHorizon}
               />
             </div>
 
@@ -156,22 +145,99 @@ export function TrackPanel({ kind }: Props) {
               </Card>
             )}
 
-            <Card title={t('Calls')} right={<span className="num text-[11px] text-mute">{r.callsTotal}</span>}>
-              {calls.length ? (
-                <div className="-mx-1.5 overflow-x-auto">
+            {showAll ? (
+              <CallsTable kind={kind} horizon={h} onClose={() => setShowAll(false)} />
+            ) : (
+              <Card title={t('Transactions')} right={<span className="num text-[11px] text-mute">{t('{n} scored · {o} open', { n: acc.closed, o: acc.open })}</span>}>
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-xs text-ink2">{t('Every call is recorded with the forecast at its open and close. The list loads only when you open it.')}</p>
+                  <button
+                    className="flex shrink-0 items-center gap-1.5 rounded-md border border-line px-2.5 py-1.5 text-xs text-ink hover:bg-raised disabled:opacity-40"
+                    onClick={() => setShowAll(true)}
+                    disabled={acc.closed + acc.open === 0}
+                  >
+                    <List size={13} />
+                    {t('View all transactions')}
+                  </button>
+                </div>
+              </Card>
+            )}
+          </div>
+        );
+      }}
+    </Async>
+  );
+}
+
+function useDates(lang: ReturnType<typeof useT>['lang']) {
+  const locale = LOCALE[lang];
+  return {
+    when: (ms: number, withTime = true) =>
+      new Date(ms).toLocaleString(locale, { day: 'numeric', month: 'short', ...(withTime ? { hour: '2-digit', minute: '2-digit' } : {}) }),
+    day: (ms: number) => new Date(ms).toLocaleDateString(locale, { day: 'numeric', month: 'short' }),
+    clock: (ms: number) => new Date(ms).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }),
+  };
+}
+
+/** Every recorded call, fetched a page at a time from the server and sortable on any column. */
+function CallsTable({ kind, horizon, onClose }: { kind: Kind; horizon: number | null; onClose: () => void }) {
+  const { t, lang } = useT();
+  const { when, day, clock } = useDates(lang);
+  const [page, setPage] = useState(0);
+  const [sort, setSort] = useState<{ by: TrackSort; dir: 'asc' | 'desc' }>({ by: 'opened', dir: 'desc' });
+  const [openId, setOpenId] = useState<string | null>(null);
+  // A new horizon starts again from the first page.
+  const [shownHorizon, setShownHorizon] = useState(horizon);
+  if (shownHorizon !== horizon) {
+    setShownHorizon(horizon);
+    setPage(0);
+    setOpenId(null);
+  }
+  const query = useTrackCalls({ kind, horizon, page, sort: sort.by, dir: sort.dir }, true);
+  const onSort = (by: TrackSort) => {
+    // A new column starts from its highest value (newest, longest, biggest); the same column flips.
+    setSort((s) => (s.by === by ? { by, dir: s.dir === 'desc' ? 'asc' : 'desc' } : { by, dir: 'desc' }));
+    setPage(0);
+    setOpenId(null);
+  };
+  const head = (by: TrackSort, label: ReactNode, opts: { right?: boolean; title?: string } = {}) => (
+    <SortTh by={by} sort={sort} onSort={onSort} {...opts}>
+      {label}
+    </SortTh>
+  );
+
+  return (
+    <Card
+      title={t('Transactions')}
+      right={
+        <div className="flex items-center gap-2">
+          {query.isFetching && <span className="text-[11px] text-mute">{t('updating…')}</span>}
+          <button className="rounded p-0.5 text-mute hover:bg-raised hover:text-ink" onClick={onClose} aria-label={t('Hide transactions')} title={t('Hide transactions')}>
+            <X size={14} />
+          </button>
+        </div>
+      }
+    >
+      <Async query={query} loadingLabel={t('Loading transactions…')}>
+        {(r) => {
+          const pages = Math.max(1, Math.ceil(r.total / r.pageSize));
+          return (
+            <>
+              {r.calls.length ? (
+                <div className={clsx('-mx-1.5 overflow-x-auto', query.isPlaceholderData && 'opacity-60')}>
                   <table className="w-full">
                     <thead>
                       <tr>
-                        <Th>{t('Opened')}</Th>
-                        <Th right title={t('Horizon')}>{t('Days')}</Th>
-                        <Th right title={t('Chance of a higher price at the horizon, at the open')}>{t('P(up)')}</Th>
-                        <Th>{t('Side')}</Th>
-                        <Th right title={t('Price move, mid to mid')}>{t('Change')}</Th>
-                        <Th right>{t('P&L')}</Th>
+                        {head('opened', t('Opened'))}
+                        {head('horizon', t('Days'), { right: true, title: t('Horizon') })}
+                        {head('pUp', t('P(up)'), { right: true, title: t('Chance of a higher price at the horizon, at the open') })}
+                        {head('side', t('Side'))}
+                        {head('change', t('Change'), { right: true, title: t('Price move, mid to mid') })}
+                        {head('pnl', t('P&L'), { right: true })}
                       </tr>
                     </thead>
                     <tbody>
-                      {calls.map((c) => {
+                      {r.calls.map((c) => {
                         const p = c[kind];
                         const expanded = openId === c.id;
                         return (
@@ -193,7 +259,7 @@ export function TrackPanel({ kind }: Props) {
                                 {c.outcome ? fmtPct(c.outcome.movePct) : r.price ? <span className="text-mute">{fmtPct((r.price / c.entryMid - 1) * 100)}</span> : '–'}
                               </Td>
                               <Td right className={clsx(p.pnlUsd != null && (p.pnlUsd > 0 ? 'text-up' : 'text-down'))}>
-                                {p.pnlUsd != null ? money(p.pnlUsd) : p.side !== 'none' && r.price ? <span className="text-mute">{money(openPnl(p, r.price, c.slippagePct, kind))}</span> : '–'}
+                                {p.pnlUsd != null ? money(p.pnlUsd) : p.side !== 'none' && r.price ? <span className="text-mute">{money(markToMarket(p, r.price, c.slippagePct, kind))}</span> : '–'}
                               </Td>
                             </tr>
                             {expanded && (
@@ -217,8 +283,8 @@ export function TrackPanel({ kind }: Props) {
                   page={r.page}
                   pages={pages}
                   from={r.page * r.pageSize + 1}
-                  to={Math.min(r.callsTotal, (r.page + 1) * r.pageSize)}
-                  total={r.callsTotal}
+                  to={Math.min(r.total, (r.page + 1) * r.pageSize)}
+                  total={r.total}
                   loading={query.isPlaceholderData}
                   onPage={(p) => {
                     setPage(p);
@@ -227,11 +293,33 @@ export function TrackPanel({ kind }: Props) {
                 />
               )}
               <p className="mt-2 text-[11px] text-mute">{t('Grey figures on open calls are where they stand at the current price, after the exit slippage. Click a call for the forecast at its open and close.')}</p>
-            </Card>
-          </div>
-        );
-      }}
-    </Async>
+            </>
+          );
+        }}
+      </Async>
+    </Card>
+  );
+}
+
+function SortTh({ by, sort, onSort, right, title, children }: { by: TrackSort; sort: { by: TrackSort; dir: 'asc' | 'desc' }; onSort: (by: TrackSort) => void; right?: boolean; title?: string; children: ReactNode }) {
+  const { t } = useT();
+  const active = sort.by === by;
+  const Icon = !active ? ArrowUpDown : sort.dir === 'asc' ? ArrowUp : ArrowDown;
+  return (
+    <th
+      title={title}
+      aria-sort={active ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+      className={clsx('whitespace-nowrap px-1.5 py-1 text-[10px] font-medium uppercase tracking-wider', right ? 'text-right' : 'text-left', active ? 'text-ink' : 'text-mute')}
+    >
+      <button
+        className={clsx('inline-flex items-center gap-0.5 uppercase tracking-wider hover:text-ink', right && 'flex-row-reverse')}
+        onClick={() => onSort(by)}
+        aria-label={t('Sort by {col}', { col: title ?? String(children) })}
+      >
+        {children}
+        <Icon size={10} className={clsx(!active && 'opacity-40')} />
+      </button>
+    </th>
   );
 }
 
@@ -270,15 +358,6 @@ function strengthLabel(s: 'neutral' | 'slight' | 'clear', t: ReturnType<typeof u
 function daysLeft(closesAt: number, now: number, t: ReturnType<typeof useT>['t']) {
   const hours = Math.max(0, (closesAt - now) / 3_600_000);
   return hours >= 36 ? t('{n}d', { n: Math.round(hours / 24) }) : t('{n}h', { n: Math.max(1, Math.round(hours)) });
-}
-
-/** Result of an open position if it were closed at `price` now, after the exit slippage. */
-function openPnl(p: TrackPosition, price: number, slippagePct: number, kind: Kind): number | null {
-  if (p.entryFill == null) return null;
-  const exit = price * (1 + ((p.side === 'short' ? 1 : -1) * slippagePct) / 100);
-  if (p.side === 'long') return p.btc * exit - p.notionalUsd;
-  if (kind === 'futures') return p.notionalUsd * (1 - exit / p.entryFill);
-  return (p.notionalUsd / exit - p.btc) * price;
 }
 
 function SideBadge({ kind, p }: { kind: Kind; p: TrackPosition }) {

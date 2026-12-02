@@ -150,25 +150,27 @@ test('the service opens one call per horizon at a check and closes each at its h
   now = r0.slots[0].at + 1000;
   await tracker.tick();
   let r = await tracker.report();
-  assert.equal(r.calls.length, 3);
-  assert.deepEqual(r.calls.map((c) => c.horizonDays).sort((a, b) => a - b), [7, 14, 30]);
+  let list = (await tracker.page()).calls;
+  assert.equal(list.length, 3);
+  assert.deepEqual(list.map((c) => c.horizonDays).sort((a, b) => a - b), [7, 14, 30]);
   assert.ok(r.wallet.startedAt != null);
   // The server is off when the 7-day call falls due: it closes on the candle of that moment.
   now += 8 * 86_400_000;
   price = 130;
   await tracker.tick();
   r = await tracker.report();
-  const seven = r.calls.find((c) => c.horizonDays === 7)!;
+  list = (await tracker.page()).calls;
+  const seven = list.find((c) => c.horizonDays === 7)!;
   assert.equal(seven.status, 'closed');
   assert.equal(seven.exitSource, 'candle');
   assert.equal(seven.exitMid, 120);
   assert.equal(seven.futures.win, true);
   assert.ok(seven.forecastAtClose);
-  assert.equal(r.calls.filter((c) => c.status === 'open').length, 2);
+  assert.equal(list.filter((c) => c.status === 'open').length, 2);
   assert.equal(r.accuracy.find((a) => a.horizonDays === 7)!.hitRate, 1);
 });
 
-test('the call list is paged and filtered by horizon, the summaries still cover every call', async () => {
+test('the call list is fetched a page at a time, filtered by horizon and sorted on any column', async () => {
   const { ForecastTracker } = await import('../src/track/tracker.js');
   const rows = new Map<string, string>();
   const store = {
@@ -182,18 +184,42 @@ test('the call list is paged and filtered by horizon, the summaries still cover 
     rows.set(String(i), JSON.stringify(call({ id: String(i), horizonDays: h, openedAt: i * 1000 })));
   }
   const tracker = new ForecastTracker({ store, timeframe: '1d', features: [], reading: async () => null, price: async () => 100, priceAt: async () => null, now: () => 86_400_000 });
-  const p0 = await tracker.report({ page: 0, pageSize: 25 });
-  assert.equal(p0.callsTotal, 60);
+  const p0 = await tracker.page({ page: 0, pageSize: 25 });
+  assert.equal(p0.total, 60);
   assert.equal(p0.calls.length, 25);
   assert.equal(p0.calls[0].id, '59');
-  const p2 = await tracker.report({ page: 2, pageSize: 25 });
+  const p2 = await tracker.page({ page: 2, pageSize: 25 });
   assert.equal(p2.calls.length, 10);
   // A page past the end shows the last one.
-  assert.equal((await tracker.report({ page: 9, pageSize: 25 })).page, 2);
-  const h14 = await tracker.report({ horizon: 14, pageSize: 25 });
-  assert.equal(h14.callsTotal, 20);
+  assert.equal((await tracker.page({ page: 9, pageSize: 25 })).page, 2);
+  const h14 = await tracker.page({ horizon: 14, pageSize: 25 });
+  assert.equal(h14.total, 20);
   assert.ok(h14.calls.every((c) => c.horizonDays === 14));
-  assert.equal(h14.accuracy.find((a) => a.horizonDays == null)!.open, 60);
+  // The summaries carry no list and still cover every call.
+  const r = await tracker.report();
+  assert.ok(!('calls' in r));
+  assert.equal(r.accuracy.find((a) => a.horizonDays == null)!.open, 60);
+  // Sorting: oldest first, and by horizon (ties newest first).
+  assert.equal((await tracker.page({ sort: 'opened', dir: 'asc' })).calls[0].id, '0');
+  const byH = (await tracker.page({ sort: 'horizon', dir: 'desc', pageSize: 100 })).calls;
+  assert.deepEqual([byH[0].horizonDays, byH[0].id, byH.at(-1)!.horizonDays], [30, '59', 7]);
+});
+
+test('sorting by P&L ranks open calls at the current price and puts untraded calls last', async () => {
+  const { ForecastTracker } = await import('../src/track/tracker.js');
+  const rows = [
+    call({ id: 'a', openedAt: 1 }),
+    call({ id: 'b', openedAt: 2 }),
+    call({ id: 'c', openedAt: 3 }),
+  ];
+  rows[0].futures = { ...rows[0].futures, side: 'long', entryFill: 102, btc: 1000 / 102, notionalUsd: 1000, pnlUsd: 50 };
+  rows[1].futures = { ...rows[1].futures, side: 'none', entryFill: null, pnlUsd: null };
+  // Open long from 102: at 120 it stands at about +$153 after the exit slippage, above the closed +$50.
+  rows[2].futures = { ...rows[2].futures, side: 'long', entryFill: 102, btc: 1000 / 102, notionalUsd: 1000, pnlUsd: null };
+  const store = { getSetting: async () => null, getTrackCalls: async () => rows.map((r) => JSON.stringify(r)) } as unknown as import('../src/store/store.js').Store;
+  const tracker = new ForecastTracker({ store, timeframe: '1d', features: [], reading: async () => null, price: async () => 120, priceAt: async () => null, now: () => 86_400_000 });
+  assert.deepEqual((await tracker.page({ sort: 'pnl', dir: 'desc' })).calls.map((c) => c.id), ['c', 'a', 'b']);
+  assert.deepEqual((await tracker.page({ sort: 'pnl', dir: 'asc' })).calls.map((c) => c.id), ['a', 'c', 'b']);
 });
 
 test('the running results match a full wallet replay at every close, and long histories are thinned', async () => {
