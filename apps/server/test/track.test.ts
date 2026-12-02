@@ -167,3 +167,53 @@ test('the service opens one call per horizon at a check and closes each at its h
   assert.equal(r.calls.filter((c) => c.status === 'open').length, 2);
   assert.equal(r.accuracy.find((a) => a.horizonDays === 7)!.hitRate, 1);
 });
+
+test('the call list is paged and filtered by horizon, the summaries still cover every call', async () => {
+  const { ForecastTracker } = await import('../src/track/tracker.js');
+  const rows = new Map<string, string>();
+  const store = {
+    getSetting: async () => null,
+    setSetting: async () => {},
+    saveTrackCall: async () => {},
+    getTrackCalls: async () => [...rows.values()],
+  } as unknown as import('../src/store/store.js').Store;
+  for (let i = 0; i < 60; i++) {
+    const h = [7, 14, 30][i % 3];
+    rows.set(String(i), JSON.stringify(call({ id: String(i), horizonDays: h, openedAt: i * 1000 })));
+  }
+  const tracker = new ForecastTracker({ store, timeframe: '1d', features: [], reading: async () => null, price: async () => 100, priceAt: async () => null, now: () => 86_400_000 });
+  const p0 = await tracker.report({ page: 0, pageSize: 25 });
+  assert.equal(p0.callsTotal, 60);
+  assert.equal(p0.calls.length, 25);
+  assert.equal(p0.calls[0].id, '59');
+  const p2 = await tracker.report({ page: 2, pageSize: 25 });
+  assert.equal(p2.calls.length, 10);
+  // A page past the end shows the last one.
+  assert.equal((await tracker.report({ page: 9, pageSize: 25 })).page, 2);
+  const h14 = await tracker.report({ horizon: 14, pageSize: 25 });
+  assert.equal(h14.callsTotal, 20);
+  assert.ok(h14.calls.every((c) => c.horizonDays === 14));
+  assert.equal(h14.accuracy.find((a) => a.horizonDays == null)!.open, 60);
+});
+
+test('the running results match a full wallet replay at every close, and long histories are thinned', async () => {
+  const { equityCurve, MAX_EQUITY_POINTS } = await import('../src/track/tracker.js');
+  const start = { usd: 5000, btc: 50 };
+  const calls: TrackCall[] = [];
+  for (let i = 0; i < 40; i++) {
+    const c = call({ id: String(i), openedAt: i * 10, horizonDays: 7 });
+    const exit = 95 + (i % 7) * 2;
+    calls.push({ ...c, status: 'closed', closedAt: i * 10 + 25, exitMid: exit, spot: closePosition(c.spot, exit, 2, 'spot'), futures: closePosition(c.futures, exit, 2, 'futures') });
+  }
+  const curve = equityCurve(calls, start);
+  assert.equal(curve.length, 40);
+  for (const pt of curve) {
+    const w = replayWallet(calls, start, pt.t);
+    const c = calls.find((x) => x.closedAt === pt.t)!;
+    assert.ok(close(pt.spotValueUsd, w.cashUsd + w.btc * c.exitMid!));
+  }
+  const many = Array.from({ length: 1000 }, (_, i) => ({ ...calls[i % 40], id: String(i), closedAt: i * 10 + 25 }));
+  const thin = equityCurve(many, start);
+  assert.equal(thin.length, MAX_EQUITY_POINTS);
+  assert.equal(thin.at(-1)!.t, many.at(-1)!.closedAt);
+});

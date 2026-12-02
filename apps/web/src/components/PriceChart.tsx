@@ -710,9 +710,10 @@ export function PriceChart({ candles, ticker, keyLevels, trade, horizonLabel, pa
       )}
 
       {/* names of the horizontal levels, on the left edge so the right side stays clear for the forecast */}
-      {tags.map((g) => (
+      {tags.map((g, i) => (
         <div
-          key={`${g.label}:${g.color}`}
+          // Several levels can share a name (three "Stops above"), so the position in the sorted list is the key.
+          key={i}
           className="num pointer-events-none absolute left-1.5 z-[5] max-w-[45%] truncate rounded-sm border-l-2 bg-panel/85 px-1 text-[10px] leading-[13px] text-ink2"
           style={{ top: g.y - 7, borderColor: g.color }}
         >

@@ -1367,8 +1367,15 @@ export interface TrackReport {
   futures: TrackTradeStats[];
   spot: TrackTradeStats[];
   wallet: TrackSpotWallet;
-  /** Running results after each closed call, oldest first. */
+  /** Running results after each closed call, oldest first (thinned evenly beyond a few hundred points). */
   equity: { t: number; futuresPnlUsd: number; spotValueUsd: number; holdValueUsd: number }[];
-  /** Newest first. */
+  /** One page of calls, newest first, of the horizon in listHorizon (null = every horizon). */
   calls: TrackCall[];
+  callsTotal: number;
+  /** Unix ms when the next open call closes; null when none is open. */
+  nextCloseAt: number | null;
+  /** Zero-based page shown, and calls per page. */
+  page: number;
+  pageSize: number;
+  listHorizon: number | null;
 }

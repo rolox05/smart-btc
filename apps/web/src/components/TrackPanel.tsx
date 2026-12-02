@@ -1,6 +1,8 @@
-import type { ForecastStamp, TrackCall, TrackPosition, TrackReport } from '@smart-btc/shared';
+import type { ForecastStamp, TrackCall, TrackPosition } from '@smart-btc/shared';
 import clsx from 'clsx';
+import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react';
 import { Fragment, useState } from 'react';
+import { useTrack } from '../hooks/useData';
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { fmtCompactUsd, fmtPct, fmtProb, fmtUsd } from '../lib/format';
 import { LOCALE, useT } from '../lib/i18n';
@@ -11,7 +13,6 @@ type Kind = 'futures' | 'spot';
 
 interface Props {
   kind: Kind;
-  query: { data: TrackReport | undefined; error: Error | null; isPending: boolean; isFetching: boolean };
 }
 
 /**
@@ -19,10 +20,13 @@ interface Props {
  * closed and scored at its horizon. The long/short tab and the spot tab share the calls and their accuracy;
  * they differ in how each call is traded.
  */
-export function TrackPanel({ kind, query }: Props) {
+export function TrackPanel({ kind }: Props) {
   const { t, lang } = useT();
   const [horizon, setHorizon] = useState<number | 'all'>('all');
+  const [page, setPage] = useState(0);
   const [openId, setOpenId] = useState<string | null>(null);
+  // The server sends one page of calls at a time; the summaries above the list always cover every call.
+  const query = useTrack(horizon === 'all' ? null : horizon, page);
   const locale = LOCALE[lang];
   const when = (ms: number, withTime = true) =>
     new Date(ms).toLocaleString(locale, { day: 'numeric', month: 'short', ...(withTime ? { hour: '2-digit', minute: '2-digit' } : {}) });
@@ -35,9 +39,10 @@ export function TrackPanel({ kind, query }: Props) {
         const h = horizon === 'all' ? null : horizon;
         const acc = r.accuracy.find((a) => a.horizonDays === h)!;
         const stats = r[kind].find((s) => s.horizonDays === h)!;
-        const calls = r.calls.filter((c) => h == null || c.horizonDays === h);
+        const calls = r.calls;
+        const pages = Math.max(1, Math.ceil(r.callsTotal / r.pageSize));
+        const totalCalls = r.accuracy.find((a) => a.horizonDays == null)!;
         const nextOpen = r.slots.find((s) => s.state === 'pending');
-        const firstClose = r.calls.filter((c) => c.status === 'open').sort((a, b) => a.closesAt - b.closesAt)[0];
         const horizonList = r.horizons.join(' / ');
         const pnlTone = (x: number | null | undefined) => (x == null || x === 0 ? undefined : x > 0 ? 'up' : 'down');
         const equity = r.equity.map((e) => ({ t: e.t, a: kind === 'futures' ? e.futuresPnlUsd : e.spotValueUsd, b: e.holdValueUsd }));
@@ -68,11 +73,15 @@ export function TrackPanel({ kind, query }: Props) {
                 label={t('Horizon')}
                 value={horizon}
                 options={[{ value: 'all' as const, label: t('All') }, ...r.horizons.map((d) => ({ value: d, label: t('{n}d', { n: d }) }))]}
-                onChange={setHorizon}
+                onChange={(v) => {
+                  setHorizon(v);
+                  setPage(0);
+                  setOpenId(null);
+                }}
               />
             </div>
 
-            {!r.calls.length && (
+            {totalCalls.closed + totalCalls.open === 0 && (
               <Note>
                 {nextOpen
                   ? t('No calls yet. The next check runs at {time}; the first results arrive once the {h}-day calls close.', { time: clock(nextOpen.at), h: r.horizons[0] })
@@ -95,7 +104,7 @@ export function TrackPanel({ kind, query }: Props) {
                   </span>
                 ))}
               </div>
-              {firstClose && !acc.closed && <p className="mt-2 text-[11px] text-mute">{t('First call closes {when}.', { when: when(firstClose.closesAt) })}</p>}
+              {r.nextCloseAt != null && !acc.closed && <p className="mt-2 text-[11px] text-mute">{t('First call closes {when}.', { when: when(r.nextCloseAt) })}</p>}
             </Card>
 
             <Card title={kind === 'futures' ? t('Long/short results') : t('Spot results')} right={<span className="num text-[11px] text-mute">{t('{n} closed · {o} open', { n: stats.trades, o: stats.open })}</span>}>
@@ -147,7 +156,7 @@ export function TrackPanel({ kind, query }: Props) {
               </Card>
             )}
 
-            <Card title={t('Calls')} right={<span className="num text-[11px] text-mute">{calls.length}</span>}>
+            <Card title={t('Calls')} right={<span className="num text-[11px] text-mute">{r.callsTotal}</span>}>
               {calls.length ? (
                 <div className="-mx-1.5 overflow-x-auto">
                   <table className="w-full">
@@ -203,12 +212,51 @@ export function TrackPanel({ kind, query }: Props) {
               ) : (
                 <p className="text-xs text-mute">{t('Nothing recorded yet.')}</p>
               )}
+              {pages > 1 && (
+                <Pager
+                  page={r.page}
+                  pages={pages}
+                  from={r.page * r.pageSize + 1}
+                  to={Math.min(r.callsTotal, (r.page + 1) * r.pageSize)}
+                  total={r.callsTotal}
+                  loading={query.isPlaceholderData}
+                  onPage={(p) => {
+                    setPage(p);
+                    setOpenId(null);
+                  }}
+                />
+              )}
               <p className="mt-2 text-[11px] text-mute">{t('Grey figures on open calls are where they stand at the current price, after the exit slippage. Click a call for the forecast at its open and close.')}</p>
             </Card>
           </div>
         );
       }}
     </Async>
+  );
+}
+
+function Pager({ page, pages, from, to, total, loading, onPage }: { page: number; pages: number; from: number; to: number; total: number; loading: boolean; onPage: (p: number) => void }) {
+  const { t } = useT();
+  const btn = 'rounded border border-line p-1 text-ink2 hover:bg-raised hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent';
+  return (
+    <nav aria-label={t('Pages of calls')} className="mt-2 flex items-center justify-between gap-2 border-t border-line pt-2 text-[11px] text-mute">
+      <span className={clsx('num', loading && 'opacity-60')}>{t('{from}–{to} of {total}', { from, to, total })}</span>
+      <div className="flex items-center gap-1">
+        <button className={btn} onClick={() => onPage(0)} disabled={page === 0} aria-label={t('First page')} title={t('First page')}>
+          <ChevronsLeft size={13} />
+        </button>
+        <button className={btn} onClick={() => onPage(page - 1)} disabled={page === 0} aria-label={t('Previous page')} title={t('Previous page')}>
+          <ChevronLeft size={13} />
+        </button>
+        <span className="num px-1.5 text-ink2">{t('Page {n} of {m}', { n: page + 1, m: pages })}</span>
+        <button className={btn} onClick={() => onPage(page + 1)} disabled={page >= pages - 1} aria-label={t('Next page')} title={t('Next page')}>
+          <ChevronRight size={13} />
+        </button>
+        <button className={btn} onClick={() => onPage(pages - 1)} disabled={page >= pages - 1} aria-label={t('Last page')} title={t('Last page')}>
+          <ChevronsRight size={13} />
+        </button>
+      </div>
+    </nav>
   );
 }
 

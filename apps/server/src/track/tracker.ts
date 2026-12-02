@@ -36,8 +36,6 @@ export const TRACK = {
   slotGraceMs: 30 * 60_000,
   /** A close later than this uses the candle at the due time instead of the live price. */
   liveCloseMs: 10 * 60_000,
-  /** Calls listed in the report, newest first. */
-  listed: 500,
 } as const;
 
 const DAY_MS = 86_400_000;
@@ -183,14 +181,19 @@ export function scoreCall(f: ForecastStamp, entryMid: number, exitMid: number): 
  * The spot wallet replayed over every open and close in time order. Trades move cash and BTC at their fills;
  * a sell's cash stays in the wallet until it buys the BTC back.
  */
-export function replayWallet(calls: TrackCall[], start: { usd: number; btc: number }, upTo = Infinity) {
-  const events: { t: number; apply: (w: { cashUsd: number; btc: number }) => void }[] = [];
+type Wallet = { cashUsd: number; btc: number };
+type WalletEvent = { t: number; close: TrackCall | null; apply: (w: Wallet) => void };
+
+/** Every spot open and close as a change to the wallet, in time order. */
+function walletEvents(calls: TrackCall[], upTo = Infinity): WalletEvent[] {
+  const events: WalletEvent[] = [];
   for (const c of calls) {
     const p = c.spot;
     if (p.side === 'none' || p.entryFill == null) continue;
     if (c.openedAt <= upTo) {
       events.push({
         t: c.openedAt,
+        close: null,
         apply: (w) => {
           if (p.side === 'long') {
             w.cashUsd -= p.notionalUsd;
@@ -206,6 +209,7 @@ export function replayWallet(calls: TrackCall[], start: { usd: number; btc: numb
       const exitFill = p.exitFill;
       events.push({
         t: c.closedAt,
+        close: c,
         apply: (w) => {
           if (p.side === 'long') {
             w.btc -= p.btc;
@@ -218,11 +222,51 @@ export function replayWallet(calls: TrackCall[], start: { usd: number; btc: numb
       });
     }
   }
-  events.sort((a, b) => a.t - b.t);
+  return events.sort((a, b) => a.t - b.t);
+}
+
+/**
+ * The spot wallet replayed over every open and close in time order. Trades move cash and BTC at their fills;
+ * a sell's cash stays in the wallet until it buys the BTC back.
+ */
+export function replayWallet(calls: TrackCall[], start: { usd: number; btc: number }, upTo = Infinity): Wallet {
   const w = { cashUsd: start.usd, btc: start.btc };
-  for (const e of events) e.apply(w);
+  for (const e of walletEvents(calls, upTo)) e.apply(w);
   return w;
 }
+
+/** Most points the running-results chart gets; longer histories are thinned evenly, keeping the latest. */
+export const MAX_EQUITY_POINTS = 300;
+
+/**
+ * Running results after each closed call, valued at that close's price, in one pass over the wallet's
+ * history (so it stays cheap as calls pile up), thinned to at most MAX_EQUITY_POINTS.
+ */
+export function equityCurve(calls: TrackCall[], start: { usd: number; btc: number }): TrackReport['equity'] {
+  const w = { cashUsd: start.usd, btc: start.btc };
+  const events = walletEvents(calls);
+  const closes = calls.filter((c) => c.status === 'closed' && c.closedAt != null && c.exitMid != null).sort((a, b) => a.closedAt! - b.closedAt!);
+  const out: TrackReport['equity'] = [];
+  let e = 0;
+  let futuresPnl = 0;
+  for (const c of closes) {
+    while (e < events.length && events[e].t <= c.closedAt!) events[e++].apply(w);
+    futuresPnl += c.futures.pnlUsd ?? 0;
+    out.push({ t: c.closedAt!, futuresPnlUsd: futuresPnl, spotValueUsd: w.cashUsd + w.btc * c.exitMid!, holdValueUsd: start.usd + start.btc * c.exitMid! });
+  }
+  if (out.length <= MAX_EQUITY_POINTS) return out;
+  const step = (out.length - 1) / (MAX_EQUITY_POINTS - 1);
+  return Array.from({ length: MAX_EQUITY_POINTS }, (_, i) => out[Math.round(i * step)]);
+}
+
+export interface TrackQuery {
+  /** Only calls of this horizon in the list (the summaries always cover every horizon). */
+  horizon?: number | null;
+  page?: number;
+  pageSize?: number;
+}
+
+export const TRACK_PAGE_SIZE = 25;
 
 export function accuracyOf(calls: TrackCall[], horizonDays: number | null): TrackAccuracy {
   const mine = calls.filter((c) => horizonDays == null || c.horizonDays === horizonDays);
@@ -435,7 +479,7 @@ export class ForecastTracker {
     }
   }
 
-  async report(): Promise<TrackReport> {
+  async report(query: TrackQuery = {}): Promise<TrackReport> {
     const now = this.now();
     const calls = await this.load();
     const slots = await this.todaySlots(now);
@@ -460,19 +504,12 @@ export class ForecastTracker {
       allBtcValueUsd: startRaw && start.btc > 0 ? (TRACK.spotStartUsd / (start.usd / start.btc)) * px : TRACK.spotStartUsd,
     };
 
-    // Running results after each close, valued at that close's price.
-    const closes = calls.filter((c) => c.status === 'closed' && c.closedAt != null).sort((a, b) => a.closedAt! - b.closedAt!);
-    let futuresPnl = 0;
-    const equity = closes.map((c) => {
-      futuresPnl += c.futures.pnlUsd ?? 0;
-      const ww = replayWallet(calls, start, c.closedAt!);
-      return {
-        t: c.closedAt!,
-        futuresPnlUsd: futuresPnl,
-        spotValueUsd: ww.cashUsd + ww.btc * c.exitMid!,
-        holdValueUsd: start.usd + start.btc * c.exitMid!,
-      };
-    });
+    const listed = calls
+      .filter((c) => query.horizon == null || c.horizonDays === query.horizon)
+      .sort((a, b) => b.openedAt - a.openedAt || a.horizonDays - b.horizonDays);
+    const pageSize = Math.max(1, query.pageSize ?? TRACK_PAGE_SIZE);
+    const pages = Math.max(1, Math.ceil(listed.length / pageSize));
+    const page = Math.min(Math.max(0, query.page ?? 0), pages - 1);
 
     const groups: (number | null)[] = [null, ...TRACK_HORIZONS];
     return {
@@ -489,8 +526,13 @@ export class ForecastTracker {
       futures: groups.map((h) => tradeStatsOf(calls, 'futures', h)),
       spot: groups.map((h) => tradeStatsOf(calls, 'spot', h)),
       wallet,
-      equity,
-      calls: [...calls].sort((a, b) => b.openedAt - a.openedAt || a.horizonDays - b.horizonDays).slice(0, TRACK.listed),
+      equity: equityCurve(calls, start),
+      calls: listed.slice(page * pageSize, (page + 1) * pageSize),
+      callsTotal: listed.length,
+      nextCloseAt: calls.reduce<number | null>((m, c) => (c.status === 'open' && (m == null || c.closesAt < m) ? c.closesAt : m), null),
+      page,
+      pageSize,
+      listHorizon: query.horizon ?? null,
     };
   }
 }

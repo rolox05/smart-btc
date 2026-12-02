@@ -17,9 +17,10 @@ import { isLocalOrigin, registerSettingsRoutes } from './settingsRoutes.js';
 import { HealthService } from './sources/health.js';
 import { SourcePrefs, visibleStore } from './sources/prefs.js';
 import { SyncService } from './sync.js';
-import { ForecastTracker } from './track/tracker.js';
+import { z } from 'zod';
+import { ForecastTracker, TRACK_PAGE_SIZE } from './track/tracker.js';
 import { metricsFor } from './analytics/metrics.js';
-import { DEFAULT_FORECAST_SETTINGS } from '@smart-btc/shared';
+import { DEFAULT_FORECAST_SETTINGS, TRACK_HORIZONS } from '@smart-btc/shared';
 import { makeT } from './i18n/index.js';
 
 const app = Fastify({ logger: { level: 'warn' } });
@@ -64,7 +65,12 @@ const tracker = new ForecastTracker({
   priceAt: compute.priceAt,
   log: (msg) => console.log(`[track] ${msg}`),
 });
-app.get('/api/track', async () => tracker.report());
+const trackQuery = z.object({
+  horizon: z.coerce.number().int().refine((h) => (TRACK_HORIZONS as readonly number[]).includes(h)).optional(),
+  page: z.coerce.number().int().min(0).max(100_000).default(0),
+  pageSize: z.coerce.number().int().min(5).max(100).default(TRACK_PAGE_SIZE),
+});
+app.get('/api/track', async (req) => tracker.report(trackQuery.parse(req.query)));
 // The feeds push into the engine; a failed check must never take a feed down with it.
 const guarded = (what: string, run: Promise<void>) => void run.catch((err: Error) => console.log(`[alert] ${what} check failed: ${err.message}`));
 prices.onTicker((ticker) => guarded('price', alerts.onPrice(ticker.price)));

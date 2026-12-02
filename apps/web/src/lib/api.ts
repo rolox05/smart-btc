@@ -79,7 +79,7 @@ export const api = {
   tradeSetup: (r: TradeSetupRequest) => call<TradeSetupResult>('/api/trade-setup', r),
   models: (s: ForecastSettings) => call<ModelsReport>('/api/models', s),
   events: () => call<EventsReport>('/api/events'),
-  track: () => call<TrackReport>('/api/track'),
+  track: (horizon: number | null, page: number) => call<TrackReport>(`/api/track?page=${page}${horizon != null ? `&horizon=${horizon}` : ''}`),
   today: (s: ForecastSettings) => call<TodaySummary>('/api/today', s),
   settings: () => call<AppSettingsView>('/api/settings'),
   saveSettings: (p: AppSettingsPatch) => call<AppSettingsView>('/api/settings', p, 'PUT'),
