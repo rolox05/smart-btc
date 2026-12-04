@@ -14,7 +14,7 @@ import { liquidationPrice } from './leverage.js';
 /** Row height as a fraction of price (Coinglass draws bands about this thick), within these row limits. */
 const HEAT_ROW_FRAC = 0.0008;
 const HEAT_ROWS_MIN = 120;
-const HEAT_ROWS_MAX = 360;
+const HEAT_ROWS_MAX = 450;
 
 type OiPoint = { t: number; btc: number };
 
@@ -203,15 +203,16 @@ export async function liquidationHeatmap(window: HeatmapWindow, ds: Dataset, dai
   const opened = new Float64Array(ds.n);
   for (let i = start; i < ds.n; i++) opened[i] = 0.5 * flows.opened[i] + 0.5 * ds.v[i] * ds.c[i] * volRatio;
 
-  // Price grid: the range traded in the window plus room for the nearest liquidation clusters, so the
-  // rows stay fine enough to separate individual levels.
+  // Price grid: the range traded in the window plus a margin above and below it (half the range, at least 5%
+  // of the price), so the clusters just beyond the window's high and low are in view; the rows stay fine
+  // enough to separate individual levels.
   let lo = Infinity;
   let hi = -Infinity;
   for (let i = first; i < ds.n; i++) {
     lo = Math.min(lo, ds.l[i]);
     hi = Math.max(hi, ds.h[i]);
   }
-  const pad = Math.max((hi - lo) * 0.3, ds.c[ds.n - 1] * 0.03);
+  const pad = Math.max((hi - lo) * 0.5, ds.c[ds.n - 1] * 0.05);
   const priceMin = Math.max(1, lo - pad);
   const span = hi + pad - priceMin;
   const R = Math.max(HEAT_ROWS_MIN, Math.min(HEAT_ROWS_MAX, Math.round(span / (ds.c[ds.n - 1] * HEAT_ROW_FRAC))));
