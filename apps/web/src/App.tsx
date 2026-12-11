@@ -199,14 +199,14 @@ function Workspace({ state, patch }: Pick<ReturnType<typeof useAppState>, 'state
     patch({ tab: 'guide' });
   };
   // Choosing a view with another bar size also resets the horizon and the typical stop/target distances.
-  const setView = (id: string) => {
+  const setView = (id: string, horizonBars?: number) => {
     const next = VIEWS.find((v) => v.id === id);
     if (!next) return;
     if (next.tf === tf) return patch({ range: id });
     const info = TF_INFO[next.tf];
     patch({
       range: id,
-      settings: { ...state.settings, timeframe: next.tf, horizon: info.defaultHorizon },
+      settings: { ...state.settings, timeframe: next.tf, horizon: horizonBars ?? info.defaultHorizon },
       trade: { ...state.trade, ...info.bracket },
     });
   };
@@ -449,7 +449,7 @@ function Workspace({ state, patch }: Pick<ReturnType<typeof useAppState>, 'state
           className="hidden md:block"
         />
         <div className="thin-scroll flex min-w-0 flex-col gap-3 [&>*]:shrink-0 md:max-h-[calc(100vh-72px)] md:overflow-y-auto">
-          <ForecastSettingsBar settings={{ ...state.settings, horizon }} onChange={(s) => patch({ settings: s })} />
+          <ForecastSettingsBar settings={{ ...state.settings, horizon }} onChange={(s) => patch({ settings: s })} onPickHorizon={(next, bars) => setView(VIEWS.find((v) => v.tf === next)!.id, bars)} />
           <ErrorBoundary {...boundary} resetKey={`today:${tf}`}>
             <TodayCard query={today} collapsed={state.todayCollapsed} onCollapsed={(todayCollapsed) => patch({ todayCollapsed })} />
           </ErrorBoundary>

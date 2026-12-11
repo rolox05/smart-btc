@@ -17,7 +17,7 @@ import {
   type TodaySnapshot,
   type TodaySummary,
 } from '@smart-btc/shared';
-import { type Dataset, type DatasetService, snapshot } from './analytics/dataset.js';
+import { type Dataset, type DatasetService, datasetAt, snapshot } from './analytics/dataset.js';
 import { cycleRepeat } from './analytics/cycleRepeat.js';
 import { annotationsFor, buildAnnotation } from './analytics/divergence.js';
 import { langOf, makeT, type T } from './i18n/index.js';
@@ -27,7 +27,7 @@ import { metricsFor } from './analytics/metrics.js';
 import { buildRelations } from './analytics/relations.js';
 import { eventData, eventOverlay, eventsReport } from './analytics/events.js';
 import { buildToday, snapshotOf } from './analytics/today.js';
-import { PreparedCache } from './forecast/analog.js';
+import { PreparedCache, prepare } from './forecast/analog.js';
 import { runModels } from './forecast/models.js';
 import { type LiquidationStream, liquidationFeed } from './providers/liquidationStream.js';
 import type { PriceStream } from './providers/priceStream.js';
@@ -426,6 +426,28 @@ export function registerRoutes(
     return null;
   };
 
+  /**
+   * The Today reading as it would have been at a past moment (ms), rebuilt from the bars closed by then. No
+   * live order books and no event widening (the calendar only holds what is still ahead), so it is the model
+   * part of the reading only. Used to backfill the track record; not cached.
+   */
+  const todayAt = async (settings: ForecastSettings, atMs: number, t: T = makeT('en')): Promise<TodaySummary | null> => {
+    const atSec = Math.floor(atMs / 1000);
+    const ds = datasetAt(await dataset(settings.timeframe, t), atSec);
+    if (!ds) return null;
+    const prep = prepare(ds, settings.horizon);
+    const report = await runModels(ds, prep, settings, eventOverlay([], [], atSec, settings.horizon * ds.barDays), t);
+    let forecast: ForecastResult | null = null;
+    if (settings.features.length) {
+      try {
+        forecast = runForecast(ds, prep, settings, t);
+      } catch (err) {
+        if (!(err instanceof ForecastError)) throw err;
+      }
+    }
+    return buildToday({ models: report, forecast, events: [], liquidity: null, previous: null, now: atSec, barDays: ds.barDays }, t);
+  };
+
   // What other parts of the server (the alert engine, the track record) may compute through the same caches.
-  return { today: todayFor, price: livePrice, priceAt };
+  return { today: todayFor, todayAt, price: livePrice, priceAt };
 }

@@ -59,17 +59,17 @@ export interface TimeframeInfo {
 
 export const TF_INFO: Record<Timeframe, TimeframeInfo> = {
   '15m': {
-    label: '15m', barSec: 900, barsPerYear: 35_040, horizons: [16, 48, 96, 192], defaultHorizon: 96,
+    label: '15m', barSec: 900, barsPerYear: 35_040, horizons: [4, 16, 48, 96, 192], defaultHorizon: 96,
     ranges: [{ id: '1D', bars: 96 }, { id: '3D', bars: 288 }, { id: '1W', bars: 672 }, { id: '2W', bars: 1344 }, { id: '1M', bars: 2880 }],
     defaultRange: '3D', bracket: { stopPct: 0.5, takePct: 1 },
   },
   '1h': {
-    label: '1h', barSec: 3600, barsPerYear: 8760, horizons: [12, 24, 72, 168], defaultHorizon: 24,
+    label: '1h', barSec: 3600, barsPerYear: 8760, horizons: [1, 4, 12, 24, 72, 168], defaultHorizon: 24,
     ranges: [{ id: '3D', bars: 72 }, { id: '1W', bars: 168 }, { id: '2W', bars: 336 }, { id: '1M', bars: 720 }, { id: '3M', bars: 2160 }],
     defaultRange: '2W', bracket: { stopPct: 1, takePct: 2 },
   },
   '4h': {
-    label: '4h', barSec: 14_400, barsPerYear: 2190, horizons: [6, 18, 42, 84], defaultHorizon: 42,
+    label: '4h', barSec: 14_400, barsPerYear: 2190, horizons: [1, 3, 6, 18, 42, 84], defaultHorizon: 42,
     ranges: [{ id: '2W', bars: 84 }, { id: '1M', bars: 180 }, { id: '3M', bars: 540 }, { id: '6M', bars: 1095 }, { id: '1Y', bars: 2190 }],
     defaultRange: '3M', bracket: { stopPct: 2.5, takePct: 5 },
   },
@@ -1221,8 +1221,11 @@ export interface CycleRepeat {
 
 // ───────────────────────── forecast track record (paper trading) ─────────────────────────
 
-/** Horizons (days) the track record follows; each check opens one call per horizon. */
-export const TRACK_HORIZONS = [7, 14, 30] as const;
+/**
+ * Horizons (hours) the track record follows; each check opens one call per horizon. Below a day the reading
+ * is taken on hourly bars, from a day up on daily bars.
+ */
+export const TRACK_HORIZONS = [1, 4, 12, 24, 168, 336, 720] as const;
 export type TrackHorizon = (typeof TRACK_HORIZONS)[number];
 
 /** The reading a call was opened (or closed) on: the Today consensus, kept as numbers so it can be re-read in any language. */
@@ -1270,7 +1273,8 @@ export interface TrackCall {
   id: string;
   /** Which of the day's three random checks opened it (0-2). */
   slot: number;
-  horizonDays: number;
+  /** Hours from the open to the close. */
+  horizonHours: number;
   /** Unix ms. */
   openedAt: number;
   closesAt: number;
@@ -1301,10 +1305,15 @@ export interface TrackCall {
   } | null;
   futures: TrackPosition;
   spot: TrackPosition;
+  /**
+   * Added after the fact at a past check's time, with the reading rebuilt from the bars closed by then (model
+   * only: no live order books or event widening), instead of being recorded live.
+   */
+  backfilled?: boolean;
 }
 
 export interface TrackAccuracy {
-  horizonDays: number | null;
+  horizonHours: number | null;
   /** Calls closed, and those with a lean (up or down). */
   closed: number;
   called: number;
@@ -1323,7 +1332,7 @@ export interface TrackAccuracy {
 }
 
 export interface TrackTradeStats {
-  horizonDays: number | null;
+  horizonHours: number | null;
   trades: number;
   open: number;
   wins: number;
@@ -1358,9 +1367,8 @@ export interface TrackReport {
   futuresNotionalUsd: number;
   spotTradeShare: number;
   horizons: number[];
-  /** The forecast settings every call uses. */
-  timeframe: Timeframe;
-  features: string[];
+  /** The forecast inputs the calls use, per bar size: hourly below a day, daily from a day up. */
+  inputs: { timeframe: Timeframe; features: string[] }[];
   /** Today's three check times (ms) and whether each ran. */
   slots: { at: number; state: 'pending' | 'done' | 'missed' }[];
   accuracy: TrackAccuracy[];

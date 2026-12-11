@@ -82,16 +82,18 @@ export function Segmented<T extends string | number>({
   label,
 }: {
   value: T;
-  options: { value: T; label: string }[];
+  options: { value: T; label: string; title?: string }[];
   onChange: (v: T) => void;
   size?: 'sm' | 'md';
   label?: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex rounded-md border border-line bg-bg p-0.5">
+    <div role="radiogroup" aria-label={label} className="inline-flex flex-wrap rounded-md border border-line bg-bg p-0.5">
       {options.map((o) => (
         <button
           key={String(o.value)}
+          title={o.title}
+          aria-label={o.title ? o.label : undefined}
           role="radio"
           aria-checked={o.value === value}
           onClick={() => onChange(o.value)}

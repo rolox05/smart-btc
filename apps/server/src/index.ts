@@ -54,13 +54,21 @@ const alerts = new AlertEngine({ store, notify: (m) => notifier.notify(m), today
 registerAlertRoutes(app, alerts, settingsSchema);
 registerLiveStream(app, { liquidations, prices, alerts });
 
-// Forecast track record: the Today reading on daily bars with the default inputs, acted on three times a day.
-const trackFeatures = metricsFor('1d').filter((m) => m.forecastable && m.defaultInModel).map((m) => m.id);
+// Forecast track record: the Today reading with the default inputs, acted on three times a day. Horizons
+// below a day are read on hourly bars, the rest on daily bars.
+const trackInputs = (['1h', '1d'] as const).map((timeframe) => ({
+  timeframe,
+  features: metricsFor(timeframe).filter((m) => m.forecastable && m.defaultInModel).map((m) => m.id),
+}));
+const trackSettings = (hours: number) => {
+  const { timeframe, features } = trackInputs[hours < 24 ? 0 : 1];
+  return { ...DEFAULT_FORECAST_SETTINGS, timeframe, horizon: timeframe === '1h' ? hours : Math.round(hours / 24), features };
+};
 const tracker = new ForecastTracker({
   store,
-  timeframe: '1d',
-  features: trackFeatures,
-  reading: (horizon) => compute.today({ ...DEFAULT_FORECAST_SETTINGS, timeframe: '1d', horizon, features: trackFeatures }, makeT('en')),
+  inputs: trackInputs,
+  reading: (hours) => compute.today(trackSettings(hours), makeT('en')),
+  readingAt: (hours, atMs) => compute.todayAt(trackSettings(hours), atMs),
   price: compute.price,
   priceAt: compute.priceAt,
   log: (msg) => console.log(`[track] ${msg}`),
@@ -100,7 +108,8 @@ if (config.syncEnabled) {
   prices.start();
   void alerts.list();
   readingTimer = setInterval(() => guarded('reading', alerts.checkReadings()), READING_CHECK_MS);
-  tracker.start();
+  // The short horizons arrived after the record began: fill them in at the earlier checks, once.
+  tracker.start(30_000, [1, 4, 12, 24]);
 } else console.log('[server] SYNC=off – serving local data only');
 
 const shutdown = async () => {

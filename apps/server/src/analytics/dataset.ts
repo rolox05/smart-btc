@@ -58,6 +58,35 @@ export interface Dataset {
   lastClosed: number;
 }
 
+/**
+ * The dataset as it stood at a past moment: only the bars that had closed by `atSec`, so a reading rebuilt
+ * from it sees no later data. Null when no bar had closed yet.
+ */
+export function datasetAt(ds: Dataset, atSec: number): Dataset | null {
+  const k = Math.min(ds.lastClosed, lastClosedIndex(ds.t, ds.tf, atSec));
+  if (k < 1 || addBars(ds.tf, ds.t[k], 1) > atSec) return null;
+  const n = k + 1;
+  const cut = (a: Arr) => a.subarray(0, n);
+  const cutMap = (m: Map<string, Arr>) => new Map([...m].map(([id, a]) => [id, cut(a)] as const));
+  return {
+    ...ds,
+    n,
+    t: ds.t.slice(0, n),
+    o: cut(ds.o),
+    h: cut(ds.h),
+    l: cut(ds.l),
+    c: cut(ds.c),
+    v: cut(ds.v),
+    series: cutMap(ds.series),
+    features: cutMap(ds.features),
+    freshT: new Map([...ds.freshT].map(([id, t]) => [id, Math.min(t, ds.t[k])] as const)),
+    vol90: cut(ds.vol90),
+    atr14: cut(ds.atr14),
+    fundingPerDay: cut(ds.fundingPerDay),
+    lastClosed: k,
+  };
+}
+
 /** Index of the last bar whose close time has passed. */
 export function lastClosedIndex(t: number[], tf: Timeframe, nowSec = Date.now() / 1000): number {
   let i = t.length - 1;

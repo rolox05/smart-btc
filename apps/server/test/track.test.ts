@@ -88,7 +88,7 @@ test('scoring: direction, range, Brier against the base rate', () => {
 const call = (over: Partial<TrackCall>): TrackCall => {
   const f = stamp();
   return {
-    id: 'x', slot: 0, horizonDays: 14, openedAt: 0, closesAt: 0, closedAt: null, status: 'open', slippagePct: 2, entryMid: 100, exitMid: null,
+    id: 'x', slot: 0, horizonHours: 336, openedAt: 0, closesAt: 0, closedAt: null, status: 'open', slippagePct: 2, entryMid: 100, exitMid: null,
     exitSource: null, forecastAtOpen: f, forecastAtClose: null, outcome: null,
     futures: openFutures(f, 100, 2), spot: openSpot(f, 100, 2, { cashUsd: 5000, btc: 50 }),
     ...over,
@@ -109,16 +109,16 @@ test('the spot wallet replays opens and closes in time order', () => {
 });
 
 test('accuracy and trade stats separate the call from the trade', () => {
-  const mk = (exit: number, h = 14) => {
-    const c = call({ horizonDays: h });
+  const mk = (exit: number, h = 336) => {
+    const c = call({ horizonHours: h });
     return { ...c, status: 'closed' as const, closedAt: 1, exitMid: exit, outcome: scoreCall(c.forecastAtOpen, 100, exit), futures: closePosition(c.futures, exit, 2, 'futures') };
   };
   // Up 2%: direction right but the trade loses to slippage. Up 10%: right and wins. Down 5%: wrong.
-  const calls = [mk(102), mk(110), mk(95), call({ horizonDays: 7 })];
-  const a = accuracyOf(calls, 14);
+  const calls = [mk(102), mk(110), mk(95), call({ horizonHours: 168 })];
+  const a = accuracyOf(calls, 336);
   assert.equal(a.closed, 3);
   assert.ok(close(a.hitRate!, 2 / 3));
-  const s = tradeStatsOf(calls, 'futures', 14);
+  const s = tradeStatsOf(calls, 'futures', 336);
   assert.equal(s.trades, 3);
   assert.equal(s.wins, 1);
   assert.ok(close(s.winRateWhenRight!, 0.5));
@@ -143,7 +143,7 @@ test('the service opens one call per horizon at a check and closes each at its h
       skill: 0.01, medianPct: 2, thresholdPct: 5, levels: [{ kind: 'rangeLow', distancePct: -9 }, { kind: 'rangeHigh', distancePct: 11 }],
       scenarios: [{ id: 'bull', probability: 0.4 }, { id: 'bear', probability: 0.2 }] }) as never;
   const tracker = new ForecastTracker({
-    store, timeframe: '1d', features: ['rsi14'], reading: async (h) => summary(h), price: async () => price, priceAt: async () => 120, now: () => now, random: () => 0.5,
+    store, inputs: [{ timeframe: '1d', features: ['rsi14'] }], reading: async (h) => summary(h), price: async () => price, priceAt: async () => 120, now: () => now, random: () => 0.5,
   });
   await tracker.tick();
   const r0 = await tracker.report();
@@ -151,8 +151,14 @@ test('the service opens one call per horizon at a check and closes each at its h
   await tracker.tick();
   let r = await tracker.report();
   let list = (await tracker.page()).calls;
-  assert.equal(list.length, 3);
-  assert.deepEqual(list.map((c) => c.horizonDays).sort((a, b) => a - b), [7, 14, 30]);
+  assert.equal(list.length, 7);
+  assert.deepEqual(list.map((c) => c.horizonHours).sort((a, b) => a - b), [1, 4, 12, 24, 168, 336, 720]);
+  // An hour later the one-hour call has closed on the live price.
+  now += 3_600_000 + 1000;
+  await tracker.tick();
+  const hour = (await tracker.page()).calls.find((c) => c.horizonHours === 1)!;
+  assert.equal(hour.status, 'closed');
+  assert.equal(hour.exitSource, 'live');
   assert.ok(r.wallet.startedAt != null);
   // The server is off when the 7-day call falls due: it closes on the candle of that moment.
   now += 8 * 86_400_000;
@@ -160,14 +166,14 @@ test('the service opens one call per horizon at a check and closes each at its h
   await tracker.tick();
   r = await tracker.report();
   list = (await tracker.page()).calls;
-  const seven = list.find((c) => c.horizonDays === 7)!;
+  const seven = list.find((c) => c.horizonHours === 168)!;
   assert.equal(seven.status, 'closed');
   assert.equal(seven.exitSource, 'candle');
   assert.equal(seven.exitMid, 120);
   assert.equal(seven.futures.win, true);
   assert.ok(seven.forecastAtClose);
   assert.equal(list.filter((c) => c.status === 'open').length, 2);
-  assert.equal(r.accuracy.find((a) => a.horizonDays === 7)!.hitRate, 1);
+  assert.equal(r.accuracy.find((a) => a.horizonHours === 168)!.hitRate, 1);
 });
 
 test('the call list is fetched a page at a time, filtered by horizon and sorted on any column', async () => {
@@ -180,10 +186,10 @@ test('the call list is fetched a page at a time, filtered by horizon and sorted 
     getTrackCalls: async () => [...rows.values()],
   } as unknown as import('../src/store/store.js').Store;
   for (let i = 0; i < 60; i++) {
-    const h = [7, 14, 30][i % 3];
-    rows.set(String(i), JSON.stringify(call({ id: String(i), horizonDays: h, openedAt: i * 1000 })));
+    const h = [168, 336, 720][i % 3];
+    rows.set(String(i), JSON.stringify(call({ id: String(i), horizonHours: h, openedAt: i * 1000 })));
   }
-  const tracker = new ForecastTracker({ store, timeframe: '1d', features: [], reading: async () => null, price: async () => 100, priceAt: async () => null, now: () => 86_400_000 });
+  const tracker = new ForecastTracker({ store, inputs: [], reading: async () => null, price: async () => 100, priceAt: async () => null, now: () => 86_400_000 });
   const p0 = await tracker.page({ page: 0, pageSize: 25 });
   assert.equal(p0.total, 60);
   assert.equal(p0.calls.length, 25);
@@ -192,17 +198,17 @@ test('the call list is fetched a page at a time, filtered by horizon and sorted 
   assert.equal(p2.calls.length, 10);
   // A page past the end shows the last one.
   assert.equal((await tracker.page({ page: 9, pageSize: 25 })).page, 2);
-  const h14 = await tracker.page({ horizon: 14, pageSize: 25 });
+  const h14 = await tracker.page({ horizon: 336, pageSize: 25 });
   assert.equal(h14.total, 20);
-  assert.ok(h14.calls.every((c) => c.horizonDays === 14));
+  assert.ok(h14.calls.every((c) => c.horizonHours === 336));
   // The summaries carry no list and still cover every call.
   const r = await tracker.report();
   assert.ok(!('calls' in r));
-  assert.equal(r.accuracy.find((a) => a.horizonDays == null)!.open, 60);
+  assert.equal(r.accuracy.find((a) => a.horizonHours == null)!.open, 60);
   // Sorting: oldest first, and by horizon (ties newest first).
   assert.equal((await tracker.page({ sort: 'opened', dir: 'asc' })).calls[0].id, '0');
   const byH = (await tracker.page({ sort: 'horizon', dir: 'desc', pageSize: 100 })).calls;
-  assert.deepEqual([byH[0].horizonDays, byH[0].id, byH.at(-1)!.horizonDays], [30, '59', 7]);
+  assert.deepEqual([byH[0].horizonHours, byH[0].id, byH.at(-1)!.horizonHours], [720, '59', 168]);
 });
 
 test('sorting by P&L ranks open calls at the current price and puts untraded calls last', async () => {
@@ -217,7 +223,7 @@ test('sorting by P&L ranks open calls at the current price and puts untraded cal
   // Open long from 102: at 120 it stands at about +$153 after the exit slippage, above the closed +$50.
   rows[2].futures = { ...rows[2].futures, side: 'long', entryFill: 102, btc: 1000 / 102, notionalUsd: 1000, pnlUsd: null };
   const store = { getSetting: async () => null, getTrackCalls: async () => rows.map((r) => JSON.stringify(r)) } as unknown as import('../src/store/store.js').Store;
-  const tracker = new ForecastTracker({ store, timeframe: '1d', features: [], reading: async () => null, price: async () => 120, priceAt: async () => null, now: () => 86_400_000 });
+  const tracker = new ForecastTracker({ store, inputs: [], reading: async () => null, price: async () => 120, priceAt: async () => null, now: () => 86_400_000 });
   assert.deepEqual((await tracker.page({ sort: 'pnl', dir: 'desc' })).calls.map((c) => c.id), ['c', 'a', 'b']);
   assert.deepEqual((await tracker.page({ sort: 'pnl', dir: 'asc' })).calls.map((c) => c.id), ['a', 'c', 'b']);
 });
@@ -227,7 +233,7 @@ test('the running results match a full wallet replay at every close, and long hi
   const start = { usd: 5000, btc: 50 };
   const calls: TrackCall[] = [];
   for (let i = 0; i < 40; i++) {
-    const c = call({ id: String(i), openedAt: i * 10, horizonDays: 7 });
+    const c = call({ id: String(i), openedAt: i * 10, horizonHours: 168 });
     const exit = 95 + (i % 7) * 2;
     calls.push({ ...c, status: 'closed', closedAt: i * 10 + 25, exitMid: exit, spot: closePosition(c.spot, exit, 2, 'spot'), futures: closePosition(c.futures, exit, 2, 'futures') });
   }
@@ -242,4 +248,56 @@ test('the running results match a full wallet replay at every close, and long hi
   const thin = equityCurve(many, start);
   assert.equal(thin.length, MAX_EQUITY_POINTS);
   assert.equal(thin.at(-1)!.t, many.at(-1)!.closedAt);
+});
+
+test('calls stored with a horizon in days are read back in hours', async () => {
+  const { ForecastTracker } = await import('../src/track/tracker.js');
+  const old = { ...call({ id: 'old' }), horizonDays: 14 } as Record<string, unknown>;
+  delete old.horizonHours;
+  const store = { getSetting: async () => null, getTrackCalls: async () => [JSON.stringify(old)] } as unknown as import('../src/store/store.js').Store;
+  const tracker = new ForecastTracker({ store, inputs: [], reading: async () => null, price: async () => 100, priceAt: async () => null, now: () => 86_400_000 });
+  const [c] = (await tracker.page()).calls;
+  assert.equal(c.horizonHours, 336);
+  assert.ok(!('horizonDays' in c));
+  assert.equal((await tracker.page({ horizon: 336 })).total, 1);
+});
+
+test('backfill adds the missing horizons at past checks, rebuilt as of then and closed on the candle', async () => {
+  const { ForecastTracker } = await import('../src/track/tracker.js');
+  const settings = new Map<string, string>([['track:spot:start', JSON.stringify({ at: 0, usd: 5000, btc: 50 })]]);
+  const rows: string[] = [];
+  const store = {
+    getSetting: async (k: string) => settings.get(k) ?? null,
+    setSetting: async (k: string, v: string) => void settings.set(k, v),
+    saveTrackCall: async (_id: string, _o: number, _s: string, json: string) => void rows.push(json),
+    getTrackCalls: async () => [JSON.stringify(call({ id: 'live', horizonHours: 168, openedAt: 10_000_000, slot: 1, entryMid: 100 }))],
+  } as unknown as import('../src/store/store.js').Store;
+  const asked: [number, number][] = [];
+  const summary = (horizon: number) =>
+    ({ asOf: 0, price: 100, horizon, direction: 'down', strength: 'slight', pUp: 0.4, basePUp: 0.5, edge: 'weak', confidence: 'good', agreement: 'bearish',
+      skill: 0.01, medianPct: -1, thresholdPct: 2, levels: [], scenarios: [] }) as never;
+  const now = 10_000_000 + 6 * 3_600_000;
+  const tracker = new ForecastTracker({
+    store, inputs: [], reading: async () => null, price: async () => 100, priceAt: async () => 90, now: () => now,
+    readingAt: async (h, at) => (asked.push([h, at]), summary(h)),
+  });
+  assert.equal(await tracker.backfill([1, 4, 12]), 3);
+  const calls = (await tracker.page({ sort: 'horizon', dir: 'asc' })).calls;
+  const [one, four, twelve] = calls;
+  assert.deepEqual(calls.map((c) => c.horizonHours), [1, 4, 12, 168]);
+  // Opened at the live check's time and price; the 1h and 4h calls have passed and closed on the candle.
+  assert.ok(one.backfilled && one.openedAt === 10_000_000 && one.entryMid === 100 && one.slot === 1);
+  assert.equal(one.status, 'closed');
+  assert.equal(one.exitSource, 'candle');
+  assert.equal(one.exitMid, 90);
+  assert.equal(one.futures.side, 'short');
+  assert.equal(one.futures.win, true);
+  assert.ok(one.forecastAtClose);
+  assert.equal(four.status, 'closed');
+  assert.equal(twelve.status, 'open');
+  // Readings were rebuilt at the open, and at the close for the calls that closed; none for the live call.
+  assert.ok(asked.some(([h, at]) => h === 1 && at === 10_000_000));
+  assert.ok(asked.some(([h, at]) => h === 1 && at === 10_000_000 + 3_600_000));
+  // Running it again adds nothing.
+  assert.equal(await tracker.backfill([1, 4, 12]), 0);
 });

@@ -41,19 +41,23 @@ export const TRACK = {
 } as const;
 
 const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
 const SLOTS_KEY = 'track:slots';
 const WALLET_KEY = 'track:spot:start';
+const BACKFILL_KEY = 'track:backfill';
 
 export interface TrackDeps {
   store: Store;
-  /** The Today reading for a horizon in days; null when it cannot be built. */
-  reading(horizonDays: number): Promise<TodaySummary | null>;
+  /** The Today reading for a horizon in hours; null when it cannot be built. */
+  reading(horizonHours: number): Promise<TodaySummary | null>;
+  /** The reading as it would have been at a past moment (ms), from the bars closed by then; for backfills. */
+  readingAt?(horizonHours: number, atMs: number): Promise<TodaySummary | null>;
   /** The live price, or null when no feed answers. */
   price(): Promise<number | null>;
   /** The price at a past moment (ms) from stored candles. */
   priceAt(ms: number): Promise<number | null>;
-  timeframe: Timeframe;
-  features: string[];
+  /** The forecast inputs per bar size the readings use (hourly below a day, daily from a day up). */
+  inputs: { timeframe: Timeframe; features: string[] }[];
   log?: (msg: string) => void;
   now?: () => number;
   random?: () => number;
@@ -281,7 +285,7 @@ export function sortValue(c: TrackCall, sort: TrackSort, kind: 'futures' | 'spot
     case 'opened':
       return c.openedAt;
     case 'horizon':
-      return c.horizonDays;
+      return c.horizonHours;
     case 'pUp':
       return c.forecastAtOpen.pUp;
     case 'side':
@@ -295,15 +299,15 @@ export function sortValue(c: TrackCall, sort: TrackSort, kind: 'futures' | 'spot
 
 export const TRACK_PAGE_SIZE = 25;
 
-export function accuracyOf(calls: TrackCall[], horizonDays: number | null): TrackAccuracy {
-  const mine = calls.filter((c) => horizonDays == null || c.horizonDays === horizonDays);
+export function accuracyOf(calls: TrackCall[], horizonHours: number | null): TrackAccuracy {
+  const mine = calls.filter((c) => horizonHours == null || c.horizonHours === horizonHours);
   const closed = mine.filter((c) => c.status === 'closed' && c.outcome);
   const called = closed.filter((c) => c.outcome!.directionRight != null);
   const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
   const brier = closed.reduce((a, c) => a + c.outcome!.brier, 0);
   const baseBrier = closed.reduce((a, c) => a + c.outcome!.baseBrier, 0);
   return {
-    horizonDays,
+    horizonHours,
     closed: closed.length,
     called: called.length,
     open: mine.length - closed.length,
@@ -319,8 +323,8 @@ export function accuracyOf(calls: TrackCall[], horizonDays: number | null): Trac
   };
 }
 
-export function tradeStatsOf(calls: TrackCall[], kind: 'futures' | 'spot', horizonDays: number | null): TrackTradeStats {
-  const mine = calls.filter((c) => (horizonDays == null || c.horizonDays === horizonDays) && c[kind].side !== 'none');
+export function tradeStatsOf(calls: TrackCall[], kind: 'futures' | 'spot', horizonHours: number | null): TrackTradeStats {
+  const mine = calls.filter((c) => (horizonHours == null || c.horizonHours === horizonHours) && c[kind].side !== 'none');
   const done = mine.filter((c) => c.status === 'closed' && c[kind].pnlUsd != null);
   const right = done.filter((c) => c.outcome?.directionRight);
   const wins = done.filter((c) => c[kind].win);
@@ -328,7 +332,7 @@ export function tradeStatsOf(calls: TrackCall[], kind: 'futures' | 'spot', horiz
   const losses = done.reduce((a, c) => a + Math.max(0, -c[kind].pnlUsd!), 0);
   const pcts = done.map((c) => c[kind].pnlPct!);
   return {
-    horizonDays,
+    horizonHours,
     trades: done.length,
     open: mine.length - done.length,
     wins: wins.length,
@@ -357,10 +361,105 @@ export class ForecastTracker {
     this.random = deps.random ?? Math.random;
   }
 
-  start(everyMs = 30_000) {
+  start(everyMs = 30_000, backfill: readonly number[] = []) {
     const run = () => void this.tick().catch((err: Error) => this.deps.log?.(`check failed: ${err.message}`));
     run();
     this.timer = setInterval(run, everyMs);
+    if (backfill.length) void this.backfillOnce(backfill).catch((err: Error) => this.deps.log?.(`backfill failed: ${err.message}`));
+  }
+
+  /** Runs the backfill for horizons not backfilled before (remembered in the store). */
+  private async backfillOnce(horizons: readonly number[]) {
+    let done: number[] = [];
+    try {
+      done = JSON.parse((await this.deps.store.getSetting(BACKFILL_KEY)) ?? '[]') as number[];
+    } catch {
+      done = [];
+    }
+    const todo = horizons.filter((h) => !done.includes(h));
+    if (!todo.length) return;
+    const t0 = this.now();
+    const added = await this.backfill(todo);
+    await this.deps.store.setSetting(BACKFILL_KEY, JSON.stringify([...done, ...todo]));
+    this.deps.log?.(`backfill added ${added} calls in ${Math.round((this.now() - t0) / 1000)}s`);
+  }
+
+  /** Waits for a running check to finish, then runs `fn` with the calls locked. */
+  private async locked<R>(fn: () => Promise<R>): Promise<R> {
+    while (this.busy) await new Promise((r) => setTimeout(r, 50));
+    this.busy = true;
+    try {
+      return await fn();
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /**
+   * Adds calls for the given horizons at every past check that lacks them: the same open time and entry
+   * price as the calls recorded live, a reading rebuilt from the bars closed by then, and, when the horizon
+   * has passed, a close on the candle of that moment. Marked as backfilled. Returns the calls added.
+   */
+  async backfill(horizons: readonly number[]): Promise<number> {
+    const readingAt = this.deps.readingAt;
+    if (!readingAt) return 0;
+    const calls = await this.load();
+    const checks = new Map<number, TrackCall>();
+    for (const c of calls) if (!c.backfilled && !checks.has(c.openedAt)) checks.set(c.openedAt, c);
+    let added = 0;
+    for (const check of [...checks.values()].sort((a, b) => a.openedAt - b.openedAt)) {
+      for (const h of horizons) {
+        if (calls.some((c) => c.openedAt === check.openedAt && c.horizonHours === h)) continue;
+        const at = check.openedAt;
+        const summary = await readingAt(h, at).catch(() => null);
+        if (!summary) continue;
+        const f = stampOf(summary, at);
+        const closesAt = at + h * HOUR_MS;
+        const due = closesAt <= this.now();
+        const exitMid = due ? await this.deps.priceAt(closesAt).catch(() => null) : null;
+        const closing = due && exitMid != null ? await readingAt(h, closesAt).catch(() => null) : null;
+        await this.locked(async () => {
+          const start = await this.walletStart(check.entryMid, at);
+          const mid = check.entryMid;
+          let call: TrackCall = {
+            id: randomUUID(),
+            slot: check.slot,
+            horizonHours: h,
+            openedAt: at,
+            closesAt,
+            closedAt: null,
+            status: 'open',
+            slippagePct: TRACK.slippagePct,
+            entryMid: mid,
+            exitMid: null,
+            exitSource: null,
+            forecastAtOpen: f,
+            forecastAtClose: null,
+            outcome: null,
+            futures: openFutures(f, mid, TRACK.slippagePct),
+            spot: openSpot(f, mid, TRACK.slippagePct, replayWallet(calls, start, at)),
+            backfilled: true,
+          };
+          if (exitMid != null) {
+            call = {
+              ...call,
+              status: 'closed',
+              closedAt: closesAt,
+              exitMid,
+              exitSource: 'candle',
+              forecastAtClose: closing ? stampOf(closing, closesAt) : null,
+              outcome: scoreCall(f, mid, exitMid),
+              futures: closePosition(call.futures, exitMid, TRACK.slippagePct, 'futures'),
+              spot: closePosition(call.spot, exitMid, TRACK.slippagePct, 'spot'),
+            };
+          }
+          calls.push(call);
+          await this.save(call);
+        });
+        added++;
+      }
+    }
+    return added;
   }
 
   stop() {
@@ -373,7 +472,11 @@ export class ForecastTracker {
       const rows = await this.deps.store.getTrackCalls();
       this.calls = rows.flatMap((r) => {
         try {
-          return [JSON.parse(r) as TrackCall];
+          // Calls recorded before short horizons were added carry their horizon in days.
+          const c = JSON.parse(r) as TrackCall & { horizonDays?: number };
+          if (c.horizonHours == null && c.horizonDays != null) c.horizonHours = c.horizonDays * 24;
+          delete c.horizonDays;
+          return [c as TrackCall];
         } catch {
           return [];
         }
@@ -452,7 +555,7 @@ export class ForecastTracker {
     for (const h of TRACK_HORIZONS) {
       const summary = await this.deps.reading(h);
       if (!summary) {
-        this.deps.log?.(`no reading for ${h} days, call skipped`);
+        this.deps.log?.(`no reading for ${h} hours, call skipped`);
         continue;
       }
       const f = stampOf(summary, now);
@@ -460,9 +563,9 @@ export class ForecastTracker {
       const call: TrackCall = {
         id: randomUUID(),
         slot,
-        horizonDays: h,
+        horizonHours: h,
         openedAt: now,
-        closesAt: now + h * DAY_MS,
+        closesAt: now + h * HOUR_MS,
         closedAt: null,
         status: 'open',
         slippagePct: TRACK.slippagePct,
@@ -490,15 +593,15 @@ export class ForecastTracker {
       const late = now - c.closesAt > TRACK.liveCloseMs;
       const mid = late ? await this.deps.priceAt(c.closesAt) : await this.deps.price();
       if (mid == null) continue;
-      if (!readings.has(c.horizonDays)) {
-        const s = await this.deps.reading(c.horizonDays).catch(() => null);
-        readings.set(c.horizonDays, s ? stampOf(s, now) : null);
+      if (!readings.has(c.horizonHours)) {
+        const s = await this.deps.reading(c.horizonHours).catch(() => null);
+        readings.set(c.horizonHours, s ? stampOf(s, now) : null);
       }
       c.status = 'closed';
       c.closedAt = late ? c.closesAt : now;
       c.exitMid = mid;
       c.exitSource = late ? 'candle' : 'live';
-      c.forecastAtClose = readings.get(c.horizonDays) ?? null;
+      c.forecastAtClose = readings.get(c.horizonHours) ?? null;
       c.outcome = scoreCall(c.forecastAtOpen, c.entryMid, mid);
       c.futures = closePosition(c.futures, mid, c.slippagePct, 'futures');
       c.spot = closePosition(c.spot, mid, c.slippagePct, 'spot');
@@ -539,8 +642,7 @@ export class ForecastTracker {
       futuresNotionalUsd: TRACK.futuresNotionalUsd,
       spotTradeShare: TRACK.spotTradeShare,
       horizons: [...TRACK_HORIZONS],
-      timeframe: this.deps.timeframe,
-      features: this.deps.features,
+      inputs: this.deps.inputs,
       slots: slots.at.map((at, i) => ({ at, state: slots.state[i] })),
       accuracy: groups.map((h) => accuracyOf(calls, h)),
       futures: groups.map((h) => tradeStatsOf(calls, 'futures', h)),
@@ -559,12 +661,12 @@ export class ForecastTracker {
     const price = await this.deps.price().catch(() => null);
     const sign = dir === 'asc' ? 1 : -1;
     const listed = (await this.load())
-      .filter((c) => query.horizon == null || c.horizonDays === query.horizon)
+      .filter((c) => query.horizon == null || c.horizonHours === query.horizon)
       .map((c) => ({ c, v: sortValue(c, sort, kind, price) }))
       .sort((a, b) => {
         if (a.v == null || b.v == null) return a.v == null ? (b.v == null ? 0 : 1) : -1;
         // Ties fall back to newest first, then the shorter horizon.
-        return sign * (a.v - b.v) || b.c.openedAt - a.c.openedAt || a.c.horizonDays - b.c.horizonDays;
+        return sign * (a.v - b.v) || b.c.openedAt - a.c.openedAt || a.c.horizonHours - b.c.horizonHours;
       })
       .map((x) => x.c);
     const pageSize = Math.max(1, query.pageSize ?? TRACK_PAGE_SIZE);

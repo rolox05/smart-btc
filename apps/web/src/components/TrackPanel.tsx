@@ -32,11 +32,11 @@ export function TrackPanel({ kind }: Props) {
     <Async query={query} loadingLabel={t('Loading the track record…')}>
       {(r) => {
         const h = horizon === 'all' ? null : horizon;
-        const acc = r.accuracy.find((a) => a.horizonDays === h)!;
-        const stats = r[kind].find((s) => s.horizonDays === h)!;
-        const totalCalls = r.accuracy.find((a) => a.horizonDays == null)!;
+        const acc = r.accuracy.find((a) => a.horizonHours === h)!;
+        const stats = r[kind].find((s) => s.horizonHours === h)!;
+        const totalCalls = r.accuracy.find((a) => a.horizonHours == null)!;
         const nextOpen = r.slots.find((s) => s.state === 'pending');
-        const horizonList = r.horizons.join(' / ');
+        const horizonList = r.horizons.map((x) => hoursLabel(x, t)).join(' / ');
         const pnlTone = (x: number | null | undefined) => (x == null || x === 0 ? undefined : x > 0 ? 'up' : 'down');
         const equity = r.equity.map((e) => ({ t: e.t, a: kind === 'futures' ? e.futuresPnlUsd : e.spotValueUsd, b: e.holdValueUsd }));
 
@@ -45,8 +45,8 @@ export function TrackPanel({ kind }: Props) {
             <Card title={kind === 'futures' ? t('Long/short track') : t('Spot track')} right={query.isFetching ? <span className="text-[11px] text-mute">{t('updating…')}</span> : null}>
               <p className="text-xs leading-relaxed text-ink2">
                 {kind === 'futures'
-                  ? t('Three times a day, at random times, the forecast for {h} days ahead is acted on: a long when it gives more than even odds of a higher price, a short when less. Each position is {usd} with no leverage and is closed at its horizon.', { h: horizonList, usd: fmtUsd(r.futuresNotionalUsd) })
-                  : t('Three times a day, at random times, the forecast for {h} days ahead is acted on from a virtual wallet that started with {usd}, half cash and half BTC: it buys with {share} of the cash when the forecast favours a rise, and sells {share} of the BTC when it favours a fall. Each trade is reversed at its horizon.', { h: horizonList, usd: fmtUsd(r.wallet.startUsd * 2), share: fmtProb(r.spotTradeShare) })}{' '}
+                  ? t('Three times a day, at random times, the forecast for {h} ahead is acted on: a long when it gives more than even odds of a higher price, a short when less. Each position is {usd} with no leverage and is closed at its horizon.', { h: horizonList, usd: fmtUsd(r.futuresNotionalUsd) })
+                  : t('Three times a day, at random times, the forecast for {h} ahead is acted on from a virtual wallet that started with {usd}, half cash and half BTC: it buys with {share} of the cash when the forecast favours a rise, and sells {share} of the BTC when it favours a fall. Each trade is reversed at its horizon.', { h: horizonList, usd: fmtUsd(r.wallet.startUsd * 2), share: fmtProb(r.spotTradeShare) })}{' '}
                 {t('Every fill pays {s}% slippage (buys above the price, sells below), so a trade must move more than about {rt}% to win. The forecast at the open and at the close is recorded with each call.', { s: r.slippagePct, rt: (((1 + r.slippagePct / 100) / (1 - r.slippagePct / 100) - 1) * 100).toFixed(1) })}
               </p>
               <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-mute">
@@ -65,7 +65,7 @@ export function TrackPanel({ kind }: Props) {
                 size="sm"
                 label={t('Horizon')}
                 value={horizon}
-                options={[{ value: 'all' as const, label: t('All') }, ...r.horizons.map((d) => ({ value: d, label: t('{n}d', { n: d }) }))]}
+                options={[{ value: 'all' as const, label: t('All') }, ...r.horizons.map((d) => ({ value: d, label: hoursLabel(d, t) }))]}
                 onChange={setHorizon}
               />
             </div>
@@ -73,7 +73,7 @@ export function TrackPanel({ kind }: Props) {
             {totalCalls.closed + totalCalls.open === 0 && (
               <Note>
                 {nextOpen
-                  ? t('No calls yet. The next check runs at {time}; the first results arrive once the {h}-day calls close.', { time: clock(nextOpen.at), h: r.horizons[0] })
+                  ? t('No calls yet. The next check runs at {time}; the first results arrive once the {h} calls close.', { time: clock(nextOpen.at), h: hoursLabel(r.horizons[0], t) })
                   : t('No calls yet. The checks for today have passed; the next ones run tomorrow.')}
               </Note>
             )}
@@ -111,7 +111,7 @@ export function TrackPanel({ kind }: Props) {
                   <Stat label={t('vs untouched')} value={money(r.wallet.valueUsd - r.wallet.holdValueUsd)} tone={pnlTone(r.wallet.valueUsd - r.wallet.holdValueUsd)} sub={r.wallet.holdValueUsd ? fmtPct((r.wallet.valueUsd / r.wallet.holdValueUsd - 1) * 100) : '–'} />
                 </div>
               )}
-              {stats.horizonDays != null && kind === 'spot' && <p className="mt-2 text-[11px] text-mute">{t('The wallet figures cover every horizon together.')}</p>}
+              {stats.horizonHours != null && kind === 'spot' && <p className="mt-2 text-[11px] text-mute">{t('The wallet figures cover every horizon together.')}</p>}
             </Card>
 
             {equity.length >= 2 && (
@@ -245,10 +245,17 @@ function CallsTable({ kind, horizon, onClose }: { kind: Kind; horizon: number | 
                             <tr className="cursor-pointer border-t border-line hover:bg-raised/60" onClick={() => setOpenId(expanded ? null : c.id)} aria-expanded={expanded}>
                               <Td className="text-ink2">
                                 {day(c.openedAt)}
-                                <div className="text-[10px] text-mute">{clock(c.openedAt)}</div>
+                                <div className="text-[10px] text-mute">
+                                  {clock(c.openedAt)}
+                                  {c.backfilled && (
+                                    <span className="ml-1 rounded bg-raised px-1 text-[9px] uppercase tracking-wider" title={t('Added afterwards: the reading was rebuilt from the bars closed at that time.')}>
+                                      {t('rebuilt')}
+                                    </span>
+                                  )}
+                                </div>
                               </Td>
                               <Td right>
-                                {t('{n}d', { n: c.horizonDays })}
+                                {hoursLabel(c.horizonHours, t)}
                                 {c.status === 'open' && <div className="text-[10px] text-mute">{t('in {d}', { d: daysLeft(c.closesAt, r.at, t) })}</div>}
                               </Td>
                               <Td right title={strengthLabel(c.forecastAtOpen.direction === 'neutral' ? 'neutral' : (c.forecastAtOpen.strength ?? 'slight'), t)}>
@@ -355,6 +362,11 @@ function strengthLabel(s: 'neutral' | 'slight' | 'clear', t: ReturnType<typeof u
   return s === 'neutral' ? t('Near even') : s === 'slight' ? t('Slight lean') : t('Clear lean');
 }
 
+/** A horizon in hours as the app writes durations: 4h below a day, 7d from a day up. */
+function hoursLabel(hours: number, t: ReturnType<typeof useT>['t']) {
+  return hours < 24 ? t('{n}h', { n: hours }) : t('{n}d', { n: Math.round(hours / 24) });
+}
+
 function daysLeft(closesAt: number, now: number, t: ReturnType<typeof useT>['t']) {
   const hours = Math.max(0, (closesAt - now) / 3_600_000);
   return hours >= 36 ? t('{n}d', { n: Math.round(hours / 24) }) : t('{n}h', { n: Math.max(1, Math.round(hours)) });
@@ -420,6 +432,7 @@ function CallDetail({ call: c, kind, when }: { call: TrackCall; kind: Kind; when
           )}
           {t('Slippage {s}% per fill', { s: c.slippagePct })}
         </span>
+        {c.backfilled && <span>{t('Added afterwards: the reading was rebuilt from the bars closed at that time, without the live order books or the event calendar of that day.')}</span>}
       </div>
       <div className="grid grid-cols-[minmax(0,0.9fr)_repeat(3,minmax(0,1fr))] gap-x-2 text-[11px]">
         {[t('Forecast'), t('At the open'), t('At the close'), t('What happened')].map((h, i) => (

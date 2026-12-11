@@ -9,8 +9,36 @@ import { Badge, Card, Note, NumberField, ProbBar, Segmented, Switch, Td, Th } fr
 
 type Settings = Omit<ForecastSettings, 'features'>;
 
-export function ForecastSettingsBar({ settings, onChange }: { settings: Settings; onChange: (s: Settings) => void }) {
+/** Short horizons offered on every timeframe; where the bars are too coarse for one, picking it switches to hourly (or daily) bars. */
+const SHORT_HORIZON_HOURS = [1, 4, 12, 24];
+
+/**
+ * Horizon choices for a timeframe: its own, plus the short ones it cannot express, which move the whole
+ * workspace to bars that can (hourly below a day, daily for a day).
+ */
+export function horizonChoices(tf: Timeframe) {
+  const info = TF_INFO[tf];
+  const own = info.horizons.map((bars) => ({ tf, bars }));
+  const ownHours = new Set(own.map((h) => (h.bars * info.barSec) / 3600));
+  const extra = SHORT_HORIZON_HOURS.filter((h) => !ownHours.has(h) && h * 3600 < info.barSec * Math.min(...info.horizons)).map((h) => ({
+    tf: (h < 24 ? '1h' : '1d') as Timeframe,
+    bars: h < 24 ? h : 1,
+  }));
+  return [...extra, ...own];
+}
+
+export function ForecastSettingsBar({
+  settings,
+  onChange,
+  onPickHorizon,
+}: {
+  settings: Settings;
+  onChange: (s: Settings) => void;
+  /** A horizon on other bars than the current ones: the workspace switches timeframe. */
+  onPickHorizon: (tf: Timeframe, bars: number) => void;
+}) {
   const { t, dur } = useT();
+  const choices = horizonChoices(settings.timeframe);
   const [open, setOpen] = useState(false);
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => onChange({ ...settings, [k]: v });
   return (
@@ -20,9 +48,17 @@ export function ForecastSettingsBar({ settings, onChange }: { settings: Settings
           <span className="text-[11px] font-semibold uppercase tracking-wider text-ink2">{t('Horizon')}</span>
           <Segmented
             label={t('Forecast horizon')}
-            value={settings.horizon}
-            onChange={(v) => set('horizon', v)}
-            options={TF_INFO[settings.timeframe].horizons.map((h) => ({ value: h, label: dur(settings.timeframe, h) }))}
+            value={`${settings.timeframe}:${settings.horizon}`}
+            onChange={(v) => {
+              const c = choices.find((x) => `${x.tf}:${x.bars}` === v)!;
+              if (c.tf === settings.timeframe) set('horizon', c.bars);
+              else onPickHorizon(c.tf, c.bars);
+            }}
+            options={choices.map((c) => ({
+              value: `${c.tf}:${c.bars}`,
+              label: dur(c.tf, c.bars),
+              title: c.tf === settings.timeframe ? undefined : t('Switches the chart and the forecast to {tf} bars', { tf: TF_INFO[c.tf].label }),
+            }))}
           />
         </div>
         <button
