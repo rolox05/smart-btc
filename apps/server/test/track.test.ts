@@ -244,6 +244,13 @@ test('the running results match a full wallet replay at every close, and long hi
     const c = calls.find((x) => x.closedAt === pt.t)!;
     assert.ok(close(pt.spotValueUsd, w.cashUsd + w.btc * c.exitMid!));
   }
+  // Per horizon, only that horizon's closes count.
+  const mixed = calls.map((c, i) => ({ ...c, horizonHours: i % 2 ? 24 : 168 }));
+  const day = equityCurve(mixed, start, 24);
+  assert.equal(day.length, 20);
+  const dayPnl = mixed.filter((c) => c.horizonHours === 24).reduce((a, c) => a + c.futures.pnlUsd! , 0);
+  assert.ok(close(day.at(-1)!.futuresPnlUsd, dayPnl));
+  assert.ok(close(day.at(-1)!.spotPnlUsd, mixed.filter((c) => c.horizonHours === 24).reduce((a, c) => a + c.spot.pnlUsd!, 0)));
   const many = Array.from({ length: 1000 }, (_, i) => ({ ...calls[i % 40], id: String(i), closedAt: i * 10 + 25 }));
   const thin = equityCurve(many, start);
   assert.equal(thin.length, MAX_EQUITY_POINTS);

@@ -1361,6 +1361,16 @@ export interface TrackSpotWallet {
   allBtcValueUsd: number;
 }
 
+export interface TrackEquityPoint {
+  t: number;
+  /** Cumulative P&L of the futures positions and of the spot trades counted. */
+  futuresPnlUsd: number;
+  spotPnlUsd: number;
+  /** The whole spot wallet (every horizon shares it) and the untouched starting wallet, at that close's price. */
+  spotValueUsd: number;
+  holdValueUsd: number;
+}
+
 export interface TrackReport {
   at: number;
   price: number | null;
@@ -1377,8 +1387,11 @@ export interface TrackReport {
   futures: TrackTradeStats[];
   spot: TrackTradeStats[];
   wallet: TrackSpotWallet;
-  /** Running results after each closed call, oldest first (thinned evenly beyond a few hundred points). */
-  equity: { t: number; futuresPnlUsd: number; spotValueUsd: number; holdValueUsd: number }[];
+  /**
+   * Running results after each closed call, oldest first (thinned evenly beyond a few hundred points): one
+   * curve for every call (horizonHours null) and one per horizon, counting only that horizon's closes.
+   */
+  equity: { horizonHours: number | null; points: TrackEquityPoint[] }[];
   /** Unix ms when the next open call closes; null when none is open. */
   nextCloseAt: number | null;
 }

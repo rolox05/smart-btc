@@ -38,7 +38,10 @@ export function TrackPanel({ kind }: Props) {
         const nextOpen = r.slots.find((s) => s.state === 'pending');
         const horizonList = r.horizons.map((x) => hoursLabel(x, t)).join(' / ');
         const pnlTone = (x: number | null | undefined) => (x == null || x === 0 ? undefined : x > 0 ? 'up' : 'down');
-        const equity = r.equity.map((e) => ({ t: e.t, a: kind === 'futures' ? e.futuresPnlUsd : e.spotValueUsd, b: e.holdValueUsd }));
+        // The whole spot wallet is shared by every horizon, so a single horizon shows its trades' running P&L instead.
+        const walletView = kind === 'spot' && h == null;
+        const points = r.equity.find((e) => e.horizonHours === h)?.points ?? [];
+        const equity = points.map((e) => ({ t: e.t, a: kind === 'futures' ? e.futuresPnlUsd : walletView ? e.spotValueUsd : e.spotPnlUsd, b: e.holdValueUsd }));
 
         return (
           <div className="flex flex-col gap-3">
@@ -115,33 +118,36 @@ export function TrackPanel({ kind }: Props) {
             </Card>
 
             {equity.length >= 2 && (
-              <Card title={kind === 'futures' ? t('Running P&L') : t('Wallet value')}>
+              <Card
+                title={walletView ? t('Wallet value') : t('Running P&L')}
+                right={h != null ? <span className="text-[11px] text-mute">{t('{h} calls only', { h: hoursLabel(h, t) })}</span> : null}
+              >
                 <div className="h-44">
                   <ResponsiveContainer>
                     <LineChart data={equity} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
                       <CartesianGrid stroke={UI.grid} vertical={false} />
                       <XAxis dataKey="t" type="number" domain={['dataMin', 'dataMax']} tickFormatter={(x: number) => when(x, false)} tick={{ fontSize: 10, fill: UI.mute }} stroke={UI.line} />
                       <YAxis width={52} tickFormatter={(x: number) => fmtCompactUsd(x)} tick={{ fontSize: 10, fill: UI.mute }} stroke={UI.line} domain={['auto', 'auto']} />
-                      {kind === 'futures' && <ReferenceLine y={0} stroke={UI.line} />}
+                      {!walletView && <ReferenceLine y={0} stroke={UI.line} />}
                       <Tooltip
                         content={({ active, payload }) =>
                           active && payload?.length ? (
                             <ChartTip
                               title={when(Number(payload[0].payload.t))}
                               rows={[
-                                { label: kind === 'futures' ? t('P&L') : t('Wallet'), value: kind === 'futures' ? money(Number(payload[0].payload.a)) : fmtUsd(Number(payload[0].payload.a)), color: UI.accent },
-                                ...(kind === 'spot' ? [{ label: t('Untouched'), value: fmtUsd(Number(payload[0].payload.b)), color: UI.mute }] : []),
+                                { label: walletView ? t('Wallet') : t('P&L'), value: walletView ? fmtUsd(Number(payload[0].payload.a)) : money(Number(payload[0].payload.a)), color: UI.accent },
+                                ...(walletView ? [{ label: t('Untouched'), value: fmtUsd(Number(payload[0].payload.b)), color: UI.mute }] : []),
                               ]}
                             />
                           ) : null
                         }
                       />
                       <Line dataKey="a" stroke={UI.accent} dot={false} strokeWidth={1.75} isAnimationActive={false} />
-                      {kind === 'spot' && <Line dataKey="b" stroke={UI.mute} dot={false} strokeDasharray="4 3" strokeWidth={1.25} isAnimationActive={false} />}
+                      {walletView && <Line dataKey="b" stroke={UI.mute} dot={false} strokeDasharray="4 3" strokeWidth={1.25} isAnimationActive={false} />}
                     </LineChart>
                   </ResponsiveContainer>
                 </div>
-                {kind === 'spot' && <Legend items={[{ label: t('Wallet'), color: UI.accent }, { label: t('Untouched wallet'), color: UI.mute, dashed: true }]} />}
+                {walletView && <Legend items={[{ label: t('Wallet'), color: UI.accent }, { label: t('Untouched wallet'), color: UI.mute, dashed: true }]} />}
               </Card>
             )}
 

@@ -5,6 +5,7 @@ import type {
   TrackAccuracy,
   TrackCall,
   TrackCallsPage,
+  TrackEquityPoint,
   TrackPosition,
   TrackSort,
   TrackReport,
@@ -246,19 +247,30 @@ export const MAX_EQUITY_POINTS = 300;
 
 /**
  * Running results after each closed call, valued at that close's price, in one pass over the wallet's
- * history (so it stays cheap as calls pile up), thinned to at most MAX_EQUITY_POINTS.
+ * history (so it stays cheap as calls pile up), thinned to at most MAX_EQUITY_POINTS. With a horizon, only
+ * that horizon's closes are counted (the wallet value still covers every horizon, which share it).
  */
-export function equityCurve(calls: TrackCall[], start: { usd: number; btc: number }): TrackReport['equity'] {
+export function equityCurve(calls: TrackCall[], start: { usd: number; btc: number }, horizonHours: number | null = null): TrackEquityPoint[] {
   const w = { cashUsd: start.usd, btc: start.btc };
   const events = walletEvents(calls);
-  const closes = calls.filter((c) => c.status === 'closed' && c.closedAt != null && c.exitMid != null).sort((a, b) => a.closedAt! - b.closedAt!);
-  const out: TrackReport['equity'] = [];
+  const closes = calls
+    .filter((c) => c.status === 'closed' && c.closedAt != null && c.exitMid != null && (horizonHours == null || c.horizonHours === horizonHours))
+    .sort((a, b) => a.closedAt! - b.closedAt!);
+  const out: TrackEquityPoint[] = [];
   let e = 0;
   let futuresPnl = 0;
+  let spotPnl = 0;
   for (const c of closes) {
     while (e < events.length && events[e].t <= c.closedAt!) events[e++].apply(w);
     futuresPnl += c.futures.pnlUsd ?? 0;
-    out.push({ t: c.closedAt!, futuresPnlUsd: futuresPnl, spotValueUsd: w.cashUsd + w.btc * c.exitMid!, holdValueUsd: start.usd + start.btc * c.exitMid! });
+    spotPnl += c.spot.pnlUsd ?? 0;
+    out.push({
+      t: c.closedAt!,
+      futuresPnlUsd: futuresPnl,
+      spotPnlUsd: spotPnl,
+      spotValueUsd: w.cashUsd + w.btc * c.exitMid!,
+      holdValueUsd: start.usd + start.btc * c.exitMid!,
+    });
   }
   if (out.length <= MAX_EQUITY_POINTS) return out;
   const step = (out.length - 1) / (MAX_EQUITY_POINTS - 1);
@@ -648,7 +660,7 @@ export class ForecastTracker {
       futures: groups.map((h) => tradeStatsOf(calls, 'futures', h)),
       spot: groups.map((h) => tradeStatsOf(calls, 'spot', h)),
       wallet,
-      equity: equityCurve(calls, start),
+      equity: groups.map((h) => ({ horizonHours: h, points: equityCurve(calls, start, h) })),
       nextCloseAt: calls.reduce<number | null>((m, c) => (c.status === 'open' && (m == null || c.closesAt < m) ? c.closesAt : m), null),
     };
   }

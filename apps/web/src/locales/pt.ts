@@ -908,6 +908,7 @@ const dict: Dict = {
   "Added afterwards: the reading was rebuilt from the bars closed at that time, without the live order books or the event calendar of that day.": "Adicionada depois: a leitura foi reconstruída com as velas fechadas naquele momento, sem os livros de ordens ao vivo nem o calendário de eventos daquele dia.",
   "Share of the consensus this model carries today, from its recent accuracy in the walk-forward test.": "Parte do consenso que este modelo carrega hoje, segundo sua precisão recente no teste walk-forward.",
   "Weight in the consensus": "Peso no consenso",
+  "{h} calls only": "só chamadas de {h}",
   "Transactions": "Operações",
   "Every call is recorded with the forecast at its open and close. The list loads only when you open it.": "Cada chamada fica registrada com a previsão na abertura e no fechamento. A lista só carrega quando você a abre.",
   "View all transactions": "Ver todas as operações",
