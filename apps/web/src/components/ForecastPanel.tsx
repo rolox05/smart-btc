@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { fmtBarTime, fmtBars, fmtMetric, fmtPct, fmtPctAuto, fmtProb, fmtUsd } from '../lib/format';
 import { msg, useT } from '../lib/i18n';
 import { UI } from '../lib/palette';
-import { Badge, Card, Note, NumberField, ProbBar, Segmented, Switch, Td, Th } from './ui';
+import { Badge, Card, Note, NumberField, ProbBar, Switch, Td, Th } from './ui';
 
 type Settings = Omit<ForecastSettings, 'features'>;
 
@@ -50,20 +50,24 @@ export function ForecastSettingsBar({
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
         <div className="flex items-center gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-ink2">{t('Horizon')}</span>
-          <Segmented
-            label={t('Forecast horizon')}
-            value={`${settings.timeframe}:${settings.horizon}`}
-            onChange={(v) => {
-              const c = choices.find((x) => `${x.tf}:${x.bars}` === v)!;
-              if (c.tf === settings.timeframe) set('horizon', c.bars);
-              else onPickHorizon(c.tf, c.bars);
-            }}
-            options={choices.map((c) => ({
-              value: `${c.tf}:${c.bars}`,
-              label: dur(c.tf, c.bars),
-              title: c.tf === settings.timeframe ? undefined : t('Switches the chart and the forecast to {tf} bars', { tf: TF_INFO[c.tf].label }),
-            }))}
-          />
+          <label className="flex items-center rounded-md border border-line bg-bg px-2 py-1 text-xs text-ink hover:bg-raised">
+            <select
+              aria-label={t('Forecast horizon')}
+              value={`${settings.timeframe}:${settings.horizon}`}
+              onChange={(e) => {
+                const c = choices.find((x) => `${x.tf}:${x.bars}` === e.target.value)!;
+                if (c.tf === settings.timeframe) set('horizon', c.bars);
+                else onPickHorizon(c.tf, c.bars);
+              }}
+              className="num cursor-pointer bg-transparent pr-1 font-medium outline-none [&>option]:bg-panel"
+            >
+              {choices.map((c) => (
+                <option key={`${c.tf}:${c.bars}`} value={`${c.tf}:${c.bars}`}>
+                  {c.tf === settings.timeframe ? dur(c.tf, c.bars) : t('{dur} (switches to {tf} candles)', { dur: dur(c.tf, c.bars), tf: TF_INFO[c.tf].label })}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
         <button
           onClick={() => setOpen(!open)}

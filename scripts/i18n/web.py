@@ -937,7 +937,7 @@ T = {
     'P&L': ('P&L', 'P&L'),
     'Wallet': ('Cartera', 'Carteira'),
     'Untouched': ('Sin tocar', 'Intocada'),
-    'Switches the chart and the forecast to {tf} bars': ('Cambia el gráfico y la previsión a velas de {tf}', 'Muda o gráfico e a previsão para velas de {tf}'),
+    '{dur} (switches to {tf} candles)': ('{dur} (cambia a velas de {tf})', '{dur} (muda para velas de {tf})'),
     'rebuilt': ('reconstruida', 'reconstruída'),
     'Added afterwards: the reading was rebuilt from the bars closed at that time.': ('Agregada después: la lectura se reconstruyó con las velas cerradas en ese momento.', 'Adicionada depois: a leitura foi reconstruída com as velas fechadas naquele momento.'),
     'Added afterwards: the reading was rebuilt from the bars closed at that time, without the live order books or the event calendar of that day.': ('Agregada después: la lectura se reconstruyó con las velas cerradas en ese momento, sin los libros de órdenes en vivo ni el calendario de eventos de ese día.', 'Adicionada depois: a leitura foi reconstruída com as velas fechadas naquele momento, sem os livros de ordens ao vivo nem o calendário de eventos daquele dia.'),

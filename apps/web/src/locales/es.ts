@@ -902,7 +902,7 @@ const dict: Dict = {
   "P&L": "P&L",
   "Wallet": "Cartera",
   "Untouched": "Sin tocar",
-  "Switches the chart and the forecast to {tf} bars": "Cambia el gráfico y la previsión a velas de {tf}",
+  "{dur} (switches to {tf} candles)": "{dur} (cambia a velas de {tf})",
   "rebuilt": "reconstruida",
   "Added afterwards: the reading was rebuilt from the bars closed at that time.": "Agregada después: la lectura se reconstruyó con las velas cerradas en ese momento.",
   "Added afterwards: the reading was rebuilt from the bars closed at that time, without the live order books or the event calendar of that day.": "Agregada después: la lectura se reconstruyó con las velas cerradas en ese momento, sin los libros de órdenes en vivo ni el calendario de eventos de ese día.",
