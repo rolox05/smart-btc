@@ -9,22 +9,26 @@ import { Badge, Card, Note, NumberField, ProbBar, Segmented, Switch, Td, Th } fr
 
 type Settings = Omit<ForecastSettings, 'features'>;
 
-/** Short horizons offered on every timeframe; where the bars are too coarse for one, picking it switches to hourly (or daily) bars. */
-const SHORT_HORIZON_HOURS = [1, 4, 12, 24];
+/**
+ * Horizons offered on every timeframe, in hours: the short ones on hourly bars, the long ones on daily bars.
+ * Where the current bars cannot express one, picking it switches the workspace to bars that can.
+ */
+const COMMON_HORIZON_HOURS = [1, 4, 12, 24, 7 * 24, 14 * 24, 30 * 24, 60 * 24, 90 * 24];
 
 /**
- * Horizon choices for a timeframe: its own, plus the short ones it cannot express, which move the whole
- * workspace to bars that can (hourly below a day, daily for a day).
+ * Horizon choices for a timeframe, shortest first: its own, plus the common ones it cannot express (or has
+ * nothing close to), which move the whole workspace to hourly bars below a day and daily bars from a day up.
  */
 export function horizonChoices(tf: Timeframe) {
   const info = TF_INFO[tf];
+  const hoursOf = (t: Timeframe, bars: number) => (bars * TF_INFO[t].barSec) / 3600;
   const own = info.horizons.map((bars) => ({ tf, bars }));
-  const ownHours = new Set(own.map((h) => (h.bars * info.barSec) / 3600));
-  const extra = SHORT_HORIZON_HOURS.filter((h) => !ownHours.has(h) && h * 3600 < info.barSec * Math.min(...info.horizons)).map((h) => ({
+  const ownHours = own.map((h) => hoursOf(tf, h.bars));
+  const extra = COMMON_HORIZON_HOURS.filter((h) => !ownHours.some((o) => Math.abs(o / h - 1) < 0.15)).map((h) => ({
     tf: (h < 24 ? '1h' : '1d') as Timeframe,
-    bars: h < 24 ? h : 1,
+    bars: h < 24 ? h : h / 24,
   }));
-  return [...extra, ...own];
+  return [...own, ...extra].sort((a, b) => hoursOf(a.tf, a.bars) - hoursOf(b.tf, b.bars));
 }
 
 export function ForecastSettingsBar({
