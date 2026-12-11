@@ -203,18 +203,19 @@ export async function liquidationHeatmap(window: HeatmapWindow, ds: Dataset, dai
   const opened = new Float64Array(ds.n);
   for (let i = start; i < ds.n; i++) opened[i] = 0.5 * flows.opened[i] + 0.5 * ds.v[i] * ds.c[i] * volRatio;
 
-  // Price grid: the range traded in the window plus a margin above and below it (half the range, at least 5%
-  // of the price), so the clusters just beyond the window's high and low are in view; the rows stay fine
-  // enough to separate individual levels.
+  // Price grid: the range traded in the window plus a margin below it (half the range, at least 5% of the
+  // price) and a wider one above (the whole range, at least 8%), where the short clusters pile up, so the
+  // levels beyond the window's high and low are in view; the rows stay fine enough to separate them.
   let lo = Infinity;
   let hi = -Infinity;
   for (let i = first; i < ds.n; i++) {
     lo = Math.min(lo, ds.l[i]);
     hi = Math.max(hi, ds.h[i]);
   }
-  const pad = Math.max((hi - lo) * 0.5, ds.c[ds.n - 1] * 0.05);
-  const priceMin = Math.max(1, lo - pad);
-  const span = hi + pad - priceMin;
+  const padBelow = Math.max((hi - lo) * 0.5, ds.c[ds.n - 1] * 0.05);
+  const padAbove = Math.max(hi - lo, ds.c[ds.n - 1] * 0.08);
+  const priceMin = Math.max(1, lo - padBelow);
+  const span = hi + padAbove - priceMin;
   const R = Math.max(HEAT_ROWS_MIN, Math.min(HEAT_ROWS_MAX, Math.round(span / (ds.c[ds.n - 1] * HEAT_ROW_FRAC))));
   const priceStep = span / R;
   const rowOf = (p: number) => Math.floor((p - priceMin) / priceStep);
