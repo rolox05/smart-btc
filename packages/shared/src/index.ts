@@ -830,7 +830,7 @@ export interface TradeSetupResult {
 
 // ───────────────────────── model comparison ─────────────────────────
 
-export type ForecastModelId = 'analog' | 'quantile' | 'trend' | 'ensemble';
+export type ForecastModelId = 'analog' | 'quantile' | 'trend' | 'boost' | 'garch' | 'ensemble';
 
 /** One model's view of the next `horizon` bars, with its own walk-forward record. */
 export interface ModelOutlook {
@@ -840,6 +840,8 @@ export interface ModelOutlook {
   available: boolean;
   /** Why the model could not run (e.g. no inputs selected for the analog model). */
   reason?: string;
+  /** Share of the consensus this model carries today (singles only), from its recent walk-forward accuracy. */
+  weight?: number;
   pUp: number;
   pRally: number;
   pRange: number;

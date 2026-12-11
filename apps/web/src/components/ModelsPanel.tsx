@@ -70,6 +70,12 @@ function ModelRow({ m, price, highlight }: { m: ModelOutlook; price: number; hig
             </dd>
             <dt className="text-mute">{t('Chance of ending higher')}</dt>
             <dd className="text-right text-ink2">{fmtProb(m.pUp)}</dd>
+            {m.weight != null && (
+              <>
+                <dt className="text-mute" title={t('Share of the consensus this model carries today, from its recent accuracy in the walk-forward test.')}>{t('Weight in the consensus')}</dt>
+                <dd className="text-right text-ink2">{fmtProb(m.weight)}</dd>
+              </>
+            )}
           </dl>
         </>
       ) : (
@@ -79,7 +85,7 @@ function ModelRow({ m, price, highlight }: { m: ModelOutlook; price: number; hig
   );
 }
 
-/** The three forecasting models side by side, their consensus, and what drives the regression. */
+/** The forecasting models side by side, their consensus, and what drives the regression. */
 export function ModelsPanel({ report }: { report: ModelsReport }) {
   const { t, dur } = useT();
   const horizon = dur(report.timeframe, report.horizon);

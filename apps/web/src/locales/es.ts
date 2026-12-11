@@ -906,6 +906,8 @@ const dict: Dict = {
   "rebuilt": "reconstruida",
   "Added afterwards: the reading was rebuilt from the bars closed at that time.": "Agregada después: la lectura se reconstruyó con las velas cerradas en ese momento.",
   "Added afterwards: the reading was rebuilt from the bars closed at that time, without the live order books or the event calendar of that day.": "Agregada después: la lectura se reconstruyó con las velas cerradas en ese momento, sin los libros de órdenes en vivo ni el calendario de eventos de ese día.",
+  "Share of the consensus this model carries today, from its recent accuracy in the walk-forward test.": "Parte del consenso que lleva hoy este modelo, según su precisión reciente en la prueba walk-forward.",
+  "Weight in the consensus": "Peso en el consenso",
   "Transactions": "Operaciones",
   "Every call is recorded with the forecast at its open and close. The list loads only when you open it.": "Cada llamada queda registrada con el pronóstico en su apertura y su cierre. La lista se carga solo cuando la abres.",
   "View all transactions": "Ver todas las operaciones",

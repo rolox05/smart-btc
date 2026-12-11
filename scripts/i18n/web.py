@@ -941,6 +941,8 @@ T = {
     'rebuilt': ('reconstruida', 'reconstruída'),
     'Added afterwards: the reading was rebuilt from the bars closed at that time.': ('Agregada después: la lectura se reconstruyó con las velas cerradas en ese momento.', 'Adicionada depois: a leitura foi reconstruída com as velas fechadas naquele momento.'),
     'Added afterwards: the reading was rebuilt from the bars closed at that time, without the live order books or the event calendar of that day.': ('Agregada después: la lectura se reconstruyó con las velas cerradas en ese momento, sin los libros de órdenes en vivo ni el calendario de eventos de ese día.', 'Adicionada depois: a leitura foi reconstruída com as velas fechadas naquele momento, sem os livros de ordens ao vivo nem o calendário de eventos daquele dia.'),
+    'Share of the consensus this model carries today, from its recent accuracy in the walk-forward test.': ('Parte del consenso que lleva hoy este modelo, según su precisión reciente en la prueba walk-forward.', 'Parte do consenso que este modelo carrega hoje, segundo sua precisão recente no teste walk-forward.'),
+    'Weight in the consensus': ('Peso en el consenso', 'Peso no consenso'),
     'Transactions': ('Operaciones', 'Operações'),
     'Every call is recorded with the forecast at its open and close. The list loads only when you open it.': ('Cada llamada queda registrada con el pronóstico en su apertura y su cierre. La lista se carga solo cuando la abres.', 'Cada chamada fica registrada com a previsão na abertura e no fechamento. A lista só carrega quando você a abre.'),
     'View all transactions': ('Ver todas las operaciones', 'Ver todas as operações'),

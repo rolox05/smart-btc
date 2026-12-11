@@ -67,11 +67,13 @@ test('fitQuantile: the spread between quantiles follows an input that drives vol
   assert.ok(lo[1] < -0.5 && hi[1] > 0.5, `slopes ${lo[1]} / ${hi[1]}`);
 });
 
-test('models: all three run on synthetic data, are coherent, and claim no edge on noise', async () => {
+test('models: all of them run on synthetic data, are coherent, and claim no edge on noise', async () => {
   const ds = syntheticDataset(2600, 21);
   const s = settings({ horizon: 14 });
   const r = await runModels(ds, prepare(ds, 14), s, NO_EVENTS);
-  assert.equal(r.models.length, 4);
+  assert.deepEqual(r.models.map((m) => m.id), ['analog', 'quantile', 'trend', 'boost', 'garch', 'ensemble']);
+  // The consensus weights of the single models add up to one.
+  assert.ok(Math.abs(r.models.reduce((a, m) => a + (m.weight ?? 0), 0) - 1) < 1e-9);
   assert.ok(r.evaluations > 100);
   for (const m of r.models) {
     assert.ok(m.available, `${m.id} should run`);
@@ -171,4 +173,47 @@ test('ETF flows and volume are context only: no model can read them', () => {
   // The event overlay only knows Fed, inflation and expiry events.
   const o = eventOverlay([{ kind: 'expiry', t: 1_800_000_000 + 86_400, title: '', detail: '', estimated: false }], [], 1_800_000_000, 30);
   assert.equal(o.spreadMultiplier, 1);
+});
+
+test('boosted trees pick up a threshold a straight line cannot', async () => {
+  const { fitBoost, predictBoost } = await import('../src/forecast/boost.js');
+  const n = 3000;
+  const X = new Float64Array(n * 3);
+  const y = new Float64Array(n);
+  let seed = 7;
+  const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < n; i++) {
+    const a = rand() * 2 - 1;
+    const b = rand() * 2 - 1;
+    X.set([1, a, b], i * 3);
+    // The outcome only moves when both inputs are high: an interaction.
+    y[i] = (a > 0.3 && b > 0.3 ? 1 : 0) + (rand() - 0.5) * 0.5;
+  }
+  const m = fitBoost(X, y, n, 3, { trees: 80, depth: 2, learningRate: 0.1, minLeaf: 50, subsample: 0.7, delta: 1, bins: 24 });
+  const inside = predictBoost(m, [1, 0.8, 0.8]);
+  const outside = predictBoost(m, [1, 0.8, -0.8]);
+  assert.ok(inside - outside > 0.6, `inside ${inside}, outside ${outside}`);
+});
+
+test('GJR-GARCH recovers persistence and the leverage effect from simulated returns', async () => {
+  const { fitGarch, horizonVariance } = await import('../src/forecast/garch.js');
+  const n = 4000;
+  const r = new Float64Array(n);
+  let seed = 11;
+  const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const gauss = () => Math.sqrt(-2 * Math.log(rand() + 1e-12)) * Math.cos(2 * Math.PI * rand());
+  const [omega, alpha, gamma, beta] = [0.00002, 0.04, 0.1, 0.88];
+  let s2 = omega / (1 - alpha - gamma / 2 - beta);
+  for (let t = 0; t < n; t++) {
+    if (t > 0) s2 = omega + (alpha + (r[t - 1] < 0 ? gamma : 0)) * r[t - 1] ** 2 + beta * s2;
+    r[t] = Math.sqrt(s2) * gauss();
+  }
+  const fit = fitGarch(r)!;
+  const g = fit.model;
+  const persist = g.alpha + g.gamma / 2 + g.beta;
+  assert.ok(Math.abs(persist - 0.97) < 0.03, `persistence ${persist}`);
+  assert.ok(g.gamma > g.alpha, `drops should move volatility more: alpha ${g.alpha}, gamma ${g.gamma}`);
+  // Far ahead, the horizon variance grows like the long-run variance per bar.
+  const uncond = g.omega / (1 - persist);
+  assert.ok(Math.abs(horizonVariance(g, uncond, 50) / (50 * uncond) - 1) < 1e-9);
 });

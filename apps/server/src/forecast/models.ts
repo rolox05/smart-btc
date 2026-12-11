@@ -3,10 +3,12 @@ import type { Dataset } from '../analytics/dataset.js';
 import { EN, type T } from '../i18n/index.js';
 import { baseWeight, buildModel, findNeighbors, makeScratch, scenarioThreshold, termVol, volArrays, type Prepared } from './analog.js';
 import { baseSample, mixSamples, type Sample } from './forecast.js';
+import { fitBoost, predictBoost, type Booster } from './boost.js';
+import { filterVariance, fitGarch, horizonVariance, type Garch, type GarchStart } from './garch.js';
 import { clamp } from './stats.js';
 
 /**
- * Three forecasting models, scored side by side with the same walk-forward test.
+ * Five forecasting models, scored side by side with the same walk-forward test.
  *
  *  analog    Nearest historical analogs (the app's original model).
  *  quantile  Linear quantile regression (Koenker & Bassett, 1978): each quantile of the horizon
@@ -16,8 +18,17 @@ import { clamp } from './stats.js';
  *            Tsyvinski, 2021) on top of filtered historical simulation (Barone-Adesi et al., 1999):
  *            past returns are standardised by the volatility forecast of their day (GARCH-style
  *            term structure) and rescaled to today's.
+ *  boost     Gradient-boosted regression trees (Friedman, 2001) on the same inputs as the quantile
+ *            regression: they can pick up interactions and thresholds a linear fit cannot (momentum that
+ *            only matters when volatility is high, say). Its residuals give the spread.
+ *  garch     GJR-GARCH(1,1) with Student-t innovations, fitted by maximum likelihood (Glosten et al.,
+ *            1993): a volatility model that sets the width of the range from the data, reacting more to
+ *            drops than to rallies. It makes no directional call of its own.
  *
- * All three predict the same thing: the distribution of the log return over the next H bars. Every
+ * The consensus weights the models by their recent walk-forward accuracy (pinball loss), counting only
+ * outcomes already known on each date, half way between equal weights and those scores.
+ *
+ * All of them predict the same thing: the distribution of the log return over the next H bars. Every
  * fit uses only bars whose forward window had closed by the forecast bar.
  */
 
@@ -262,6 +273,9 @@ interface Fit {
   trendIdx: number[];
   ols: Float64Array;
   resid: Float64Array;
+  /** Boosted trees on all inputs, and their residuals. */
+  boost: Booster;
+  boostResid: Float64Array;
 }
 
 /** Standardised inputs of bar i for a fit (missing values sit at the mean; outliers are clipped). */
@@ -340,7 +354,70 @@ function fitModels(ds: Dataset, prep: Prepared, feats: FeatureDef[], sigma: Floa
     for (let a = 0; a < pt; a++) fit += Xt[k * pt + a] * ols[a];
     resid[j] = y[k] - fit;
   }
-  return { mean, sd, qr, trendIdx, ols, resid };
+  // Boosted trees on an evenly spaced subset: the same episodes at a fraction of the cost.
+  const bEvery = Math.max(1, Math.ceil(n / MAX_BOOST_ROWS));
+  const bn = Math.ceil(n / bEvery);
+  const Xb = new Float64Array(bn * p);
+  const yb = new Float64Array(bn);
+  for (let k = 0, j = 0; k < n; k += bEvery, j++) {
+    Xb.set(X.subarray(k * p, (k + 1) * p), j * p);
+    yb[j] = y[k];
+  }
+  const boost = fitBoost(Xb, yb, bn, p);
+  // The spread is the plain outcome shape around its median: residuals of the trees themselves are
+  // in-sample and came out too narrow (an 80% band held about two thirds of outcomes in testing).
+  const bStride = Math.max(1, Math.floor(bn / 500));
+  const boostResid = new Float64Array(Math.ceil(bn / bStride));
+  for (let k = 0, j = 0; k < bn; k += bStride, j++) boostResid[j] = yb[k] - boost.base;
+  return { mean, sd, qr, trendIdx, ols, resid, boost, boostResid };
+}
+
+function predictBoosted(feats: FeatureDef[], fit: Fit, q: number, scale: number): Dist {
+  const row = new Float64Array(feats.length + 1);
+  rowOf(feats, fit, q, row);
+  // Like the trend drift, a tilt and not a forecast of its own.
+  const drift = clamp(predictBoost(fit.boost, row), -0.5, 0.5);
+  return sampleDist(Float64Array.from(fit.boostResid, (e) => (drift + e) * scale));
+}
+
+// ───────────────────────── fitted volatility (GJR-GARCH) ─────────────────────────
+
+/** Bars of returns the GARCH is fitted on (the most recent ones before the forecast bar). */
+const GARCH_WINDOW = 3000;
+
+interface VolFit {
+  model: Garch;
+  start: GarchStart;
+  /** One-step variance per bar, each from returns up to that bar. */
+  nextVar: Float64Array;
+  /** Past H-bar returns divided by the GARCH horizon volatility forecast made on their bar. */
+  z: Float64Array;
+}
+
+function fitVol(ds: Dataset, prep: Prepared, logC: Float64Array, start: number, q: number, warm?: VolFit): VolFit | null {
+  const from = Math.max(1, start, q - GARCH_WINDOW);
+  const r = new Float64Array(q - from + 1);
+  for (let i = from; i <= q; i++) r[i - from] = logC[i] - logC[i - 1];
+  const g = fitGarch(r, warm?.start, warm ? 80 : 250);
+  if (!g) return null;
+  const nextVar = filterVariance(logC, g.model);
+  const H = prep.H;
+  const z: number[] = [];
+  const last = q - H;
+  const every = Math.max(1, Math.floor((last - from) / 800));
+  for (let i = from; i <= last; i += every) {
+    const v = horizonVariance(g.model, nextVar[i], H);
+    if (!Number.isNaN(prep.fwd[i]) && v > 0) z.push(prep.fwd[i] / Math.sqrt(v));
+  }
+  if (z.length < 100) return null;
+  return { model: g.model, start: g.start, nextVar, z: Float64Array.from(z) };
+}
+
+function predictVol(vol: VolFit, q: number, H: number): Dist | null {
+  const v = horizonVariance(vol.model, vol.nextVar[q], H);
+  if (!(v > 0)) return null;
+  const sd = Math.sqrt(v);
+  return sampleDist(Float64Array.from(vol.z, (x) => x * sd));
 }
 
 function predictQuantile(feats: FeatureDef[], fit: Fit, q: number, scale: number): Dist {
@@ -382,10 +459,40 @@ function sampleValues(prep: Prepared, s: Sample): { values: Float64Array; weight
   return { values, weights };
 }
 
-/** Equal-weight consensus: the average of the models' quantiles (Vincent averaging). */
+/** Weighted consensus: the weighted average of the models' quantiles (Vincent averaging). */
 const GRID = Array.from({ length: 49 }, (_, k) => (k + 1) / 50);
-function consensus(dists: Dist[]): Dist {
-  return gridDist(GRID, GRID.map((p) => dists.reduce((a, d) => a + d.quantile(p), 0) / dists.length));
+function consensus(parts: { d: Dist; w: number }[]): Dist {
+  const total = parts.reduce((a, x) => a + x.w, 0);
+  return gridDist(GRID, GRID.map((p) => parts.reduce((a, x) => a + x.w * x.d.quantile(p), 0) / total));
+}
+
+/** Pinball loss of a distribution on one outcome, averaged over the scoring quantiles. */
+function pinball(d: Dist, y: number): number {
+  let loss = 0;
+  for (const tau of PIN_TAUS) {
+    const e = y - d.quantile(tau);
+    loss += e >= 0 ? tau * e : (tau - 1) * e;
+  }
+  return loss / PIN_TAUS.length;
+}
+
+/**
+ * Consensus weights from each model's recent pinball loss (an exponential average over outcomes already
+ * known): a model whose loss is 5% above the best one gets e⁻¹ of its weight. Blended half and half with
+ * equal weights, so one lucky stretch cannot hand a single model the whole forecast.
+ */
+function weightsFrom(loss: Partial<Record<SingleId, number>>, ids: SingleId[]): Record<string, number> {
+  const known = ids.filter((id) => loss[id] != null);
+  const out: Record<string, number> = {};
+  if (known.length < ids.length || !known.length) {
+    for (const id of ids) out[id] = 1 / ids.length;
+    return out;
+  }
+  const best = Math.min(...known.map((id) => loss[id]!));
+  const raw = known.map((id) => Math.exp(-(loss[id]! / best - 1) / 0.05));
+  const sum = raw.reduce((a, x) => a + x, 0);
+  known.forEach((id, k) => (out[id] = 0.5 / ids.length + 0.5 * (raw[k] / sum)));
+  return out;
 }
 
 /** Widen a distribution around its median by `m`. */
@@ -396,7 +503,8 @@ function widen(d: Dist, m: number): Dist {
 
 // ───────────────────────── scoring ─────────────────────────
 
-type Id = 'analog' | 'quantile' | 'trend' | 'ensemble';
+type SingleId = 'analog' | 'quantile' | 'trend' | 'boost' | 'garch';
+type Id = SingleId | 'ensemble';
 const PIN_TAUS = [0.1, 0.25, 0.5, 0.75, 0.9];
 
 class Score {
@@ -430,6 +538,10 @@ class Score {
 const MAX_EVALS = 500;
 /** Rows one regression is fitted on at most; the daily history stays below it, so only intraday is thinned. */
 const MAX_FIT_ROWS = 6000;
+/** Rows the boosted trees are grown on at most. */
+const MAX_BOOST_ROWS = 3000;
+/** Smoothing of the recent losses that weight the consensus (per evaluated date). */
+const LOSS_EWMA = 0.05;
 /** The walk-forward hands the event loop back this often, so live prices and other requests keep flowing. */
 const YIELD_EVERY_MS = 25;
 const breathe = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -469,9 +581,22 @@ export async function runModels(ds: Dataset, prep: Prepared, s: ForecastSettings
   const firstEval = start + Math.max(700, 6 * H);
   const lastEval = ds.lastClosed - H;
   const step = Math.max(1, Math.round(H / 6), Math.ceil((lastEval - firstEval) / MAX_EVALS));
-  const scores: Record<Id | 'base', Score> = { analog: new Score(), quantile: new Score(), trend: new Score(), ensemble: new Score(), base: new Score() };
+  const scores: Record<Id | 'base', Score> = {
+    analog: new Score(),
+    quantile: new Score(),
+    trend: new Score(),
+    boost: new Score(),
+    garch: new Score(),
+    ensemble: new Score(),
+    base: new Score(),
+  };
   const analogBase = new Score();
+  const logC = Float64Array.from(ds.c, Math.log);
   let fit: Fit | null = null;
+  let vol: VolFit | null = null;
+  // Recent losses per model, and the scored dates whose outcome is not known yet (it is H bars later).
+  const loss: Partial<Record<SingleId, number>> = {};
+  const pending: { readyAt: number; losses: Partial<Record<SingleId, number>> }[] = [];
   let sinceFit = REFIT_EVERY;
   let from = 0;
   let to = 0;
@@ -485,7 +610,13 @@ export async function runModels(ds: Dataset, prep: Prepared, s: ForecastSettings
     if (Number.isNaN(y) || !(sigma[q] > 0)) continue;
     if (sinceFit >= REFIT_EVERY || !fit) {
       fit = fitModels(ds, prep, feats, sigma, start, q - H, fit ?? undefined) ?? fit;
+      vol = fitVol(ds, prep, logC, start, q, vol ?? undefined) ?? vol;
       sinceFit = 0;
+    }
+    // Outcomes that became known by this date update the consensus weights.
+    while (pending.length && pending[0].readyAt <= q) {
+      const done = pending.shift()!;
+      for (const [id, l] of Object.entries(done.losses) as [SingleId, number][]) loss[id] = loss[id] == null ? l : (1 - LOSS_EWMA) * loss[id]! + LOSS_EWMA * l;
     }
     sinceFit++;
     if (!fit) continue;
@@ -497,10 +628,18 @@ export async function runModels(ds: Dataset, prep: Prepared, s: ForecastSettings
     const declT = Math.log(1 - T / 100);
     const dq = predictQuantile(feats, fit, q, scale);
     const dt = predictTrend(feats, fit, q, scale);
+    const db = predictBoosted(feats, fit, q, scale);
+    const dg = vol ? predictVol(vol, q, H) : null;
     scores.quantile.add(dq, y, rallyT, declT);
     scores.trend.add(dt, y, rallyT, declT);
+    scores.boost.add(db, y, rallyT, declT);
+    if (dg) scores.garch.add(dg, y, rallyT, declT);
     scores.base.add(base, y, rallyT, declT);
-    scores.ensemble.add(consensus(analog ? [analog, dq, dt] : [dq, dt]), y, rallyT, declT);
+    const parts: [SingleId, Dist | null][] = [['analog', analog], ['quantile', dq], ['trend', dt], ['boost', db], ['garch', dg]];
+    const live = parts.filter((x): x is [SingleId, Dist] => x[1] != null);
+    const w = weightsFrom(loss, live.map(([id]) => id));
+    scores.ensemble.add(consensus(live.map(([id, d]) => ({ d, w: w[id] }))), y, rallyT, declT);
+    pending.push({ readyAt: q + H, losses: Object.fromEntries(live.map(([id, d]) => [id, pinball(d, y)])) });
     if (analog) {
       scores.analog.add(analog, y, rallyT, declT);
       analogBase.add(base, y, rallyT, declT);
@@ -513,6 +652,12 @@ export async function runModels(ds: Dataset, prep: Prepared, s: ForecastSettings
   const qf = ds.lastClosed;
   await breathe();
   const live = fitModels(ds, prep, feats, sigma, start, qf - H) ?? fit;
+  const liveVol = fitVol(ds, prep, logC, start, qf) ?? vol;
+  // Every scored outcome known by today counts toward today's weights.
+  for (const done of pending) {
+    if (done.readyAt > qf) break;
+    for (const [id, l] of Object.entries(done.losses) as [SingleId, number][]) loss[id] = loss[id] == null ? l : (1 - LOSS_EWMA) * loss[id]! + LOSS_EWMA * l;
+  }
   const price = ds.c[ds.n - 1];
   const T = scenarioThreshold(ds, qf, s);
   const rallyT = Math.log(1 + T / 100);
@@ -543,15 +688,23 @@ export async function runModels(ds: Dataset, prep: Prepared, s: ForecastSettings
   const today = analogAt(qf);
   const dq = live && scale > 0 ? predictQuantile(feats, live, qf, scale) : null;
   const dt = live && scale > 0 ? predictTrend(feats, live, qf, scale) : null;
-  const available = [today.analog, dq, dt].filter((d): d is Dist => d != null);
-  const ens = available.length ? consensus(available) : null;
+  const db = live && scale > 0 ? predictBoosted(feats, live, qf, scale) : null;
+  const dg = liveVol ? predictVol(liveVol, qf, H) : null;
+  const todayParts = ([['analog', today.analog], ['quantile', dq], ['trend', dt], ['boost', db], ['garch', dg]] as [SingleId, Dist | null][]).filter(
+    (x): x is [SingleId, Dist] => x[1] != null,
+  );
+  const todayWeights = weightsFrom(loss, todayParts.map(([id]) => id));
+  const ens = todayParts.length ? consensus(todayParts.map(([id, d]) => ({ d, w: todayWeights[id] }))) : null;
   const noHistory = t('Not enough history on this timeframe to fit the model.');
   const models: ModelOutlook[] = [
     outlook('analog', t('Historical analogs'), t('Looks up the past days most similar to today on the inputs you selected and reads what price did next.'), today.analog, scores.analog, analogBase, model.ids.length ? noHistory : t('Select at least one metric as a model input.')),
     outlook('quantile', t('Quantile regression'), t('Weighs momentum, volatility, sentiment and macro inputs to estimate each quantile of the outcome directly.'), dq, scores.quantile, scores.base, noHistory),
     outlook('trend', t('Trend + volatility'), t('Time-series momentum sets a small directional tilt; a GARCH-style volatility forecast sets the width.'), dt, scores.trend, scores.base, noHistory),
-    outlook('ensemble', t('Consensus'), t('Equal-weight average of the models above. Averaging forecasts that err in different ways is usually steadier than any single one.'), ens, scores.ensemble, scores.base, noHistory),
+    outlook('boost', t('Gradient-boosted trees'), t('Dozens of small decision trees on the same inputs as the regression; they can catch thresholds and interactions a straight-line fit misses, such as momentum that only matters when volatility is high.'), db, scores.boost, scores.base, noHistory),
+    outlook('garch', t('Fitted volatility (GJR-GARCH)'), t('Fits how volatility reacts, how long it lasts, how much more drops move it than rallies, and how fat the tails are, to size the range. It makes no directional call of its own.'), dg, scores.garch, scores.base, noHistory),
+    outlook('ensemble', t('Consensus'), t('Weighted average of the models above: each counts by its recent accuracy in the walk-forward test, half way between equal weights and those scores. Averaging forecasts that err in different ways is usually steadier than any single one.'), ens, scores.ensemble, scores.base, noHistory),
   ];
+  for (const m of models) if (m.id !== 'ensemble' && todayWeights[m.id] != null) m.weight = todayWeights[m.id];
 
   // What each input contributes to the quantile regression right now.
   const weights: ModelWeight[] = [];
@@ -584,7 +737,8 @@ export async function runModels(ds: Dataset, prep: Prepared, s: ForecastSettings
       })()
     : { q10: NaN, q25: NaN, q50: NaN, q75: NaN, q90: NaN, pRally: NaN, pDecline: NaN, pRange: NaN };
 
-  const singles = models.filter((m) => m.id !== 'ensemble' && m.available);
+  // The volatility model makes no directional call, so it does not count toward agreement.
+  const singles = models.filter((m) => m.id !== 'ensemble' && m.id !== 'garch' && m.available);
   const ups = singles.filter((m) => m.pUp > 0.53).length;
   const downs = singles.filter((m) => m.pUp < 0.47).length;
   const agreement = singles.length >= 2 && ups === singles.length ? 'bullish' : singles.length >= 2 && downs === singles.length ? 'bearish' : 'mixed';
