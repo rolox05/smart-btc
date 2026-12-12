@@ -96,6 +96,8 @@ export function ResizeHandle({
       )}
     >
       <div className="mx-auto h-full w-px bg-transparent transition-colors group-hover:bg-accent/60 group-focus-visible:bg-accent group-active:bg-accent" />
+      {/* Always-visible grip so the handle can be found without hunting for it; kept in view on tall panels. */}
+      <div className="pointer-events-none absolute left-1/2 top-[min(50%,40vh)] h-10 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-mute/50 transition-colors group-hover:bg-accent group-active:bg-accent" />
     </div>
   );
 }

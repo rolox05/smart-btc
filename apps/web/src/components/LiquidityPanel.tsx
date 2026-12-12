@@ -3,7 +3,7 @@ import { Bar, BarChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Toolt
 import { fmtCompactUsd, fmtPct, fmtProb, fmtUsd } from '../lib/format';
 import { useT } from '../lib/i18n';
 import { SERIES, UI } from '../lib/palette';
-import { Badge, Card, ChartTip, Legend, Note, Stat, Td, Th } from './ui';
+import { Card, ChartTip, Legend, Note, Stat, Td, Th } from './ui';
 
 const KIND_LABEL: Record<LiquidityLevel['kind'], string> = { swing: 'Stops', liquidation: 'Liquidations', orderbook: 'Order book' };
 
@@ -11,6 +11,7 @@ function LevelTable({ levels, empty }: { levels: LiquidityLevel[]; empty: string
   const { t } = useT();
   if (!levels.length) return <p className="py-2 text-xs text-mute">{empty}</p>;
   return (
+    <div className="thin-scroll overflow-x-auto">
     <table className="w-full">
       <thead>
         <tr>
@@ -26,13 +27,18 @@ function LevelTable({ levels, empty }: { levels: LiquidityLevel[]; empty: string
           <tr key={`${l.kind}-${l.price}-${i}`} className="border-t border-line" title={l.detail}>
             <Td className="font-medium text-ink">{fmtUsd(l.price)}</Td>
             <Td right className={l.distancePct >= 0 ? 'text-up' : 'text-down'}>{fmtPct(l.distancePct)}</Td>
-            <Td><Badge>{t(KIND_LABEL[l.kind])}</Badge></Td>
-            <Td className="max-w-[9rem] truncate whitespace-normal text-ink2">
-              {l.label}
-              {l.notionalUsd != null ? ` · ${fmtCompactUsd(l.notionalUsd)}` : ''}
+            <Td className="whitespace-normal">
+              <span className="inline-block rounded bg-raised px-1.5 py-0.5 text-[10px] leading-tight font-semibold uppercase tracking-wide text-ink2">{t(KIND_LABEL[l.kind])}</span>
+            </Td>
+            {/* Takes whatever width is left and truncates (the full text is in the row's tooltip), so the table never overflows. */}
+            <Td className="w-full max-w-0 text-ink2">
+              <div className="truncate">
+                {l.label}
+                {l.notionalUsd != null ? ` · ${fmtCompactUsd(l.notionalUsd)}` : ''}
+              </div>
             </Td>
             <Td right>
-              <div className="ml-auto h-1.5 w-12 rounded-full bg-raised">
+              <div className="ml-auto h-1.5 w-10 rounded-full bg-raised">
                 <div className="h-full rounded-full bg-ink2" style={{ width: `${Math.round(l.strength * 100)}%` }} />
               </div>
             </Td>
@@ -40,6 +46,7 @@ function LevelTable({ levels, empty }: { levels: LiquidityLevel[]; empty: string
         ))}
       </tbody>
     </table>
+    </div>
   );
 }
 

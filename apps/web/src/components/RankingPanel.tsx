@@ -168,6 +168,7 @@ export function RankingPanel({ metrics, model, settings, params, dataVersion, ar
 
       {started && (
         <Card title={t('Ranking')}>
+          <div className="thin-scroll overflow-x-auto">
           <table className="w-full">
             <thead>
               <tr>
@@ -239,6 +240,7 @@ export function RankingPanel({ metrics, model, settings, params, dataVersion, ar
               })}
             </tbody>
           </table>
+          </div>
           <p className="mt-2 text-[11px] leading-relaxed text-mute">
             {t('Sorted by skill alone. * marks inputs with a shorter history than your set: adding them changes the period being scored, so that figure is indicative only. Changing your set re-runs only the "in your set" column.')}
           </p>

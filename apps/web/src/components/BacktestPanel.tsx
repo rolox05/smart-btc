@@ -44,6 +44,7 @@ export function BacktestPanel({ query, params, onParams }: Props) {
               </Card>
 
               <Card title={t('Skill by question')}>
+                <div className="thin-scroll overflow-x-auto">
                 <table className="w-full">
                   <thead>
                     <tr>
@@ -76,6 +77,7 @@ export function BacktestPanel({ query, params, onParams }: Props) {
                     })}
                   </tbody>
                 </table>
+                </div>
                 <p className="mt-2 text-[11px] leading-relaxed text-mute">
                   {t('0% = no better than quoting BTC\'s long-run frequency. In liquid markets a few percent is already meaningful; double digits should make you suspicious of over-fitting. Median forecast error: {model} pts vs {base} pts for "no change".', { model: r.medianError.model.toFixed(1), base: r.medianError.base.toFixed(1) })}
                 </p>
@@ -116,6 +118,7 @@ export function BacktestPanel({ query, params, onParams }: Props) {
               </Card>
 
               <Card title={t('What followed each P(up) reading (return over {dur})', { dur })}>
+                <div className="thin-scroll overflow-x-auto">
                 <table className="w-full">
                   <thead>
                     <tr>
@@ -138,6 +141,7 @@ export function BacktestPanel({ query, params, onParams }: Props) {
                     ))}
                   </tbody>
                 </table>
+                </div>
                 <p className="mt-2 text-[11px] leading-relaxed text-mute">
                   {t('If the inputs carry information, higher readings should be followed by better returns, row by row.')}
                 </p>

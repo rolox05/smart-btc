@@ -181,14 +181,14 @@ function Reading({ f, def }: { f: FeatureUse; def?: MetricDef }) {
         <span className="num shrink-0 font-medium text-ink">{def ? fmtMetric(f.value, def.unit) : f.value.toFixed(2)}</span>
       </div>
       <div className="mt-1 flex items-center gap-2">
-        <div className="relative h-1.5 flex-1 rounded-full bg-raised">
+        <div className="relative h-1.5 min-w-12 flex-1 rounded-full bg-raised">
           <div className="absolute left-1/2 top-[-2px] h-2.5 w-px bg-mute" />
           <div
             className={clsx('absolute top-0 h-full rounded-full', u.strong ? 'bg-warn' : 'bg-accent')}
             style={z >= 0 ? { left: '50%', width: `${(z / 3) * 50}%` } : { right: '50%', width: `${(-z / 3) * 50}%` }}
           />
         </div>
-        <span className={clsx('num w-40 shrink-0 whitespace-nowrap text-right text-[11px]', u.strong ? 'text-warn' : 'text-mute')}>
+        <span className={clsx('num w-[48%] shrink-0 truncate text-right text-[11px]', u.strong ? 'text-warn' : 'text-mute')}>
           {t(u.word)} · {f.z >= 0 ? '+' : '−'}{Math.abs(f.z).toFixed(1)}σ
         </span>
       </div>
@@ -290,6 +290,7 @@ export function ForecastPanel({ forecast, backtest, backtestPending, onOpenBackt
       </Card>
 
       <Card title={t('Where price ends after {dur}', { dur })}>
+        <div className="thin-scroll overflow-x-auto">
         <table className="w-full">
           <thead>
             <tr>
@@ -312,6 +313,7 @@ export function ForecastPanel({ forecast, backtest, backtestPending, onOpenBackt
             ))}
           </tbody>
         </table>
+        </div>
         <div className="num mt-2 grid grid-cols-3 gap-2 text-xs">
           {[
             { label: t('Chance higher'), value: fmtProb(forecast.terminal.probUp), usual: fmtProb(forecast.base.probUp) },

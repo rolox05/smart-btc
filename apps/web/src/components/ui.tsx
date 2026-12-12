@@ -313,7 +313,7 @@ export function Async<T>({
 
 export function Th({ children, right, title }: { children?: ReactNode; right?: boolean; title?: string }) {
   return (
-    <th title={title} className={clsx('whitespace-nowrap px-1.5 py-1 text-[10px] font-medium uppercase tracking-wider text-mute', right ? 'text-right' : 'text-left')}>
+    <th title={title} className={clsx('px-1.5 py-1 align-bottom text-[10px] leading-tight font-medium uppercase tracking-wider text-mute', right ? 'text-right' : 'text-left')}>
       {children}
     </th>
   );

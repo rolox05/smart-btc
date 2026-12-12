@@ -225,6 +225,7 @@ function AnnotationBlock({ def, on, payload, onToggle, tf }: { def: AnnotationDe
       <p className="mt-1 text-ink2">{def.description}</p>
       {payload ? (
         <>
+          <div className="thin-scroll overflow-x-auto">
           <table className="mt-2 w-full">
             <thead>
               <tr>
@@ -251,6 +252,7 @@ function AnnotationBlock({ def, on, payload, onToggle, tf }: { def: AnnotationDe
               )}
             </tbody>
           </table>
+          </div>
           <ul className="mt-2 list-disc space-y-1 pl-4 text-ink2">
             {payload.stats.map((st) =>
               st.move ? (

@@ -26,6 +26,7 @@ export function LiveLiquidations({ feed }: { feed: LiquidationFeed }) {
         </div>
       }
     >
+      <div className="thin-scroll overflow-x-auto">
       <table className="w-full">
         <thead>
           <tr>
@@ -46,6 +47,7 @@ export function LiveLiquidations({ feed }: { feed: LiquidationFeed }) {
           ))}
         </tbody>
       </table>
+      </div>
 
       {day && day.count === 0 ? (
         <p className="mt-2 text-[11px] leading-relaxed text-mute">{t('No liquidation received yet. The exchanges only publish them as they happen, so the record starts now and fills in as the market moves.')}</p>

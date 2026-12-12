@@ -193,7 +193,7 @@ export function TradePanel({
                       <span className="text-[10px] uppercase tracking-wider text-mute" title={t('Confidence level for Value at Risk and Expected Shortfall.')}>{t('Confidence')}</span>
                       <Segmented size="sm" label={t('Confidence')} value={form.confidence} onChange={(v) => set('confidence', v)} options={[0.9, 0.95, 0.99].map((c) => ({ value: c, label: `${Math.round(c * 100)}%` }))} />
                     </div>
-                    <dl className="num grid grid-cols-[1fr_auto_auto] gap-x-3 gap-y-1 text-xs">
+                    <dl className="num grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-3 gap-y-1 text-xs">
                       <dt className="text-mute" title={t('Loss not exceeded at this confidence by the horizon if the position were held without a stop.')}>{t('Value at Risk (no stop)')}</dt>
                       <dd className="text-right text-down">{fmtPct(-Math.max(0, r.risk.varPct))}</dd>
                       <dd className="text-right text-ink2">{fmtUsd(r.risk.varUsd)}</dd>
